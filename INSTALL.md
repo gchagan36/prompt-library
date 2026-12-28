@@ -1,24 +1,27 @@
 # Installing
 
-`install.sh` links this library's agents, skills and hooks into Claude Code. Install everything, one category, or only the items you name. Run it again any time: items already in place are left alone.
+`install.sh` links this library's agents, skills and hooks into Claude Code, or their OpenCode equivalents into OpenCode (`--tool opencode`). Install everything, one category, or only the items you name. Run it again any time: items already in place are left alone.
 
 ## Requirements
 
 - bash 4.4 or newer (macOS ships 3.2: `brew install bash`, then run `bash install.sh`)
-- `jq`, only for installing or removing hooks (it edits `settings.json`)
-- Claude Code
+- `jq`, only for installing or removing hooks (it reads `hook.json`, and edits `settings.json` for Claude Code)
+- Claude Code, or OpenCode 2 for `--tool opencode`
 
 ## Quick start
 
 ```bash
 git clone git@github.com:gchagan36/prompt-library.git ~/development/prompt-library
 cd ~/development/prompt-library
-./install.sh --all
+./install.sh --all                 # Claude Code
+./install.sh --all --tool opencode # OpenCode
 ```
 
-Restart Claude Code or open a new session so it picks up the changes.
+Restart Claude Code or open a new session so it picks up the changes. OpenCode reloads config, agents, skills and plugins on save, so nothing to restart there.
 
 ## What gets installed where
+
+### Claude Code (default)
 
 | Kind | Source in this repo | Installed to (global) |
 |---|---|---|
@@ -26,7 +29,28 @@ Restart Claude Code or open a new session so it picks up the changes.
 | Skill | `skills/<name>/` (folder with `SKILL.md`) | `~/.claude/skills/<name>/` |
 | Hook | `hooks/<name>/` (folder with `hook.json`) | script linked to `~/.claude/hooks/`, and registered in `~/.claude/settings.json` |
 
-`prompts/` and `templates/` are reference material, not Claude Code config, so the installer ignores them.
+### OpenCode (`--tool opencode`)
+
+| Kind | Source in this repo | Installed to (global) |
+|---|---|---|
+| Agent | `agents/<name>.md`, translated (see below) | `~/.config/opencode/agents/<name>.md` |
+| Skill | `skills/<name>/` (same `SKILL.md` format) | `~/.config/opencode/skills/<name>/` |
+| Hook | `plugins/<plugin>/` (folder with `index.ts`) | `~/.config/opencode/plugins/<plugin>/`, discovered automatically |
+
+OpenCode hooks are plugins, not scripts: Claude Code's hook events have no OpenCode equivalent. A hook is portable when its `hook.json` names a plugin with `"opencode-plugin": "<folder under plugins/>"`; the installer links that folder. Hooks without one (`worktree-create`, whose job OpenCode's built-in worktree tool already does) are reported as *not available for OpenCode* and skipped.
+
+**Agents are translated, not linked.** Claude Code agent frontmatter (`tools:`, `model: opus`, `name:`) isn't the OpenCode shape, so for OpenCode the installer writes a generated copy next to the original body:
+
+- `mode: subagent` (Claude Code `agents/` are subagents).
+- `tools:` becomes a `permissions` list that denies everything and allows the matching OpenCode actions (`Read` → `read`, `Grep` → `grep`, `Bash` → `shell`, `Edit`/`Write` → `edit`, `Task` → `subagent`, ...). An agent with no `tools:` inherits the defaults.
+- `model:` is dropped, so the subagent inherits the session's model.
+- The Markdown body is copied unchanged.
+
+The generated file carries a comment naming its source. Re-running the installer updates it when the source changes (the old copy is kept as `<name>.md.bak.<timestamp>`); a file without that comment is treated as yours and left alone. Edit `agents/<name>.md`, never the generated copy.
+
+OpenCode also reads `~/.claude/skills` directly, so a Claude Code skills install is already visible there; `--tool opencode` installs into OpenCode's own directory instead.
+
+`prompts/` and `templates/` are reference material, not config, so the installer ignores them.
 
 ## Choosing what to install
 
@@ -39,15 +63,17 @@ Restart Claude Code or open a new session so it picks up the changes.
 | `./install.sh --skills --hooks` | skills and hooks, no agents |
 | `./install.sh --agents planner,debugger` | only those two agents |
 | `./install.sh --skills vault-distill --hooks worktree-create` | one skill and one hook |
+| `./install.sh --all --tool opencode` | every agent, skill and hook, for OpenCode |
+| `./install.sh --tool opencode --agents planner --hooks block-ai-attribution` | one translated agent and the plugin, for OpenCode |
 | `./install.sh` (in a terminal) | interactive menu: everything, a category, or pick items by number |
 
-Names are the file or folder names without extensions. Run `./install.sh --list` to see them. An unknown name stops the run before anything changes.
+Names are the file or folder names without extensions. Run `./install.sh --list` to see them (`--list --tool opencode` for OpenCode). An unknown name stops the run before anything changes.
 
 ## Where to install
 
-By default, items go into `~/.claude` and apply to every project.
+By default, items go into the tool's global directory (`~/.claude`, or `~/.config/opencode` with `--tool opencode`) and apply to every project.
 
-To install for one project only, pass the project directory. Items go into `<project>/.claude/`:
+To install for one project only, pass the project directory. Items go into `<project>/.claude/` (or `<project>/.opencode/`):
 
 ```bash
 ./install.sh --hooks --project-dir ~/development/my-app
@@ -58,17 +84,20 @@ To install for one project only, pass the project directory. Items go into `<pro
 ## Checking what's installed
 
 ```bash
-./install.sh --list                          # global target
-./install.sh --list --project-dir ~/dev/app  # a project
+./install.sh --list                                  # global target
+./install.sh --list --project-dir ~/dev/app          # a project
+./install.sh --list --tool opencode                  # OpenCode
 ```
 
 Each item shows one of:
 
-- `installed`: links to this repo and is current
+- `installed`: links to this repo and is current (for an OpenCode agent: the generated copy matches the source)
+- `installed, out of date`: a generated OpenCode agent whose source changed; re-run the installer to update it
+- `not available for OpenCode`: a hook with no plugin port
 - `not installed`
 - `exists, not from this repo`: a file or folder is already there, and the installer won't replace it without `--force`
 
-For hooks, the line also shows whether the hook is registered in `settings.json`.
+For hooks, the line also shows whether the hook is registered in `settings.json` (Claude Code only).
 
 ## Previewing
 
@@ -80,16 +109,17 @@ For hooks, the line also shows whether the hook is registered in `settings.json`
 
 ## Updating
 
-Items are symlinks, so updating is a `git pull`. Run `./install.sh` again only if you've added a new agent, skill or hook. Re-running is safe.
+Items are symlinks, so updating is a `git pull`. Run `./install.sh` again only if you've added a new agent, skill or hook, or (for OpenCode) after editing an agent, since those are generated copies. Re-running is safe.
 
 ## Removing
 
-`--uninstall` takes the same selectors and removes only what this repo installed:
+`--uninstall` takes the same selectors and removes only what this repo installed (pass `--tool opencode` to remove an OpenCode install):
 
 ```bash
-./install.sh --uninstall --all                 # remove everything
+./install.sh --uninstall --all                               # remove everything from Claude Code
 ./install.sh --uninstall --skills vault-distill
-./install.sh --uninstall --hooks               # removes the link and the settings.json entry
+./install.sh --uninstall --hooks                              # removes the link and the settings.json entry
+./install.sh --uninstall --all --tool opencode                # remove everything from OpenCode
 ```
 
 Files that aren't from this repo are left alone, with a warning.
@@ -114,9 +144,10 @@ Copies are standalone. They won't pick up later edits to this repo, so re-run th
 |---|---|
 | `--all` | every agent, skill and hook |
 | `--agents [a,b]`, `--skills [a,b]`, `--hooks [a,b]` | a category; with no names, the whole category |
+| `--tool claude\|opencode` | install for Claude Code (default) or OpenCode |
 | `--list` | show availability and install status |
 | `--uninstall` | remove what this repo installed for the selection |
-| `--target global\|project` | `~/.claude` (default) or `<dir>/.claude` |
+| `--target global\|project` | the tool's global directory (default) or `<dir>/.claude` (`.opencode` for OpenCode) |
 | `--project-dir DIR` | project directory; implies `--target project` |
 | `--copy` | copy instead of symlink |
 | `--force` | replace files not from this repo (backed up first) |
@@ -142,10 +173,14 @@ Create `hooks/<name>/` with two files:
 
 `./install.sh --list` will show it, and `./install.sh --hooks <name>` installs it.
 
+To offer it for OpenCode too, write a plugin under `plugins/<id>/` (an `index.ts` that calls `Plugin.define`; see [plugins/block-ai-attribution](plugins/block-ai-attribution/README.md)) and add `"opencode-plugin": "<id>"` to `hook.json`. `./install.sh --tool opencode --hooks <name>` then links the plugin folder into OpenCode's plugins directory.
+
 ## Running the tests
 
 ```bash
-./test-install.sh
+./test-install.sh                                          # the installer
+./hooks/block-ai-attribution/test-block-ai-attribution.sh  # the Claude Code hook
+node --test plugins/block-ai-attribution/attribution.test.ts  # the OpenCode plugin's detection logic
 ```
 
-The tests run against throwaway home and project directories, so your real `~/.claude` is never touched.
+The installer tests run against throwaway home and project directories, so your real `~/.claude` and `~/.config/opencode` are never touched.

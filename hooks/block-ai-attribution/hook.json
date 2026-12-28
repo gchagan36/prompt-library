@@ -1,5 +1,6 @@
 {
   "event": "PreToolUse",
   "matcher": "Bash|mcp__github__.*",
-  "script": "block-ai-attribution.sh"
+  "script": "block-ai-attribution.sh",
+  "opencode-plugin": "block-ai-attribution"
 }

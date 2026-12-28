@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install this library's agents, skills and hooks into Claude Code.
+# Install this library's agents, skills and hooks into Claude Code or OpenCode.
 #
 # Usage: ./install.sh [action] [selection] [options]   (./install.sh --help)
 #
@@ -14,7 +14,10 @@ readonly CATEGORIES=(agents skills hooks)
 
 # shellcheck source=scripts/lib/settings.sh
 source "$REPO_DIR/scripts/lib/settings.sh"
+# shellcheck source=scripts/lib/opencode.sh
+source "$REPO_DIR/scripts/lib/opencode.sh"
 
+TOOL=claude       # claude (~/.claude) | opencode (~/.config/opencode)
 ACTION=install     # install | uninstall | list
 TARGET=global      # global (~/.claude) | project (<dir>/.claude)
 PROJECT_DIR="$PWD"
@@ -29,9 +32,15 @@ REMOVED=0
 declare -A WANT=()  # category -> "all" or comma-separated item names
 SRC=""
 DEST=""
+ITEM_COPY=0         # per-item: 1 when the item is copied (or generated), 0 when linked
+ITEM_GENERATED=0     # per-item: 1 when SRC is rendered from a source file
+ITEM_AVAILABLE=1    # per-item: 0 when the tool has no equivalent for the item
 HOOK_EVENT=""
 HOOK_MATCHER=""
 HOOK_SCRIPT=""
+HOOK_PLUGIN=""
+RENDER_DIR="$(mktemp -d)"  # generated files, recreated on every run
+trap 'rm -rf "$RENDER_DIR"' EXIT
 
 log()  { echo "[install] $*"; }
 warn() { echo "[install] warning: $*" >&2; }
@@ -45,14 +54,15 @@ Selection (combine freely; a bare category flag selects the whole category):
   --all                  every agent, skill and hook
   --agents [a,b,...]     agents (all, or only the named ones)
   --skills [a,b,...]     skills
-  --hooks  [a,b,...]     hooks
+  --hooks  [a,b,...]     hooks (OpenCode: only hooks with a plugin port)
 
 Action (default: install):
   --list                 show what is available and what is installed
   --uninstall            remove what this repo installed for the selection
 
 Options:
-  --target global|project   ~/.claude (default) or <dir>/.claude
+  --tool claude|opencode  install for Claude Code (default) or OpenCode
+  --target global|project   the tool's global config dir (default) or <dir>/.claude|.opencode
   --project-dir DIR         project for --target project (implies it)
   --copy                    copy files instead of symlinking
   --force                   replace existing files not from this repo (backed up first)
@@ -76,6 +86,13 @@ parse_args() {
         WANT[$cat]=$val ;;
       --list) ACTION=list ;;
       --uninstall) ACTION=uninstall ;;
+      --tool)
+        [[ $# -gt 1 ]] || die "--tool needs a value"
+        case $2 in
+          claude|opencode) TOOL=$2 ;;
+          *) die "--tool must be claude or opencode" ;;
+        esac
+        shift ;;
       --target)
         [[ $# -gt 1 ]] || die "--target needs a value"
         case $2 in
@@ -153,8 +170,17 @@ validate_selection() {
 
 # ---- paths and status ------------------------------------------------------
 
+# The tool's config directory for the current target.
 target_dir() {
-  if [[ $TARGET == project ]]; then echo "$PROJECT_DIR/.claude"; else echo "$HOME/.claude"; fi
+  local tool_dir=.claude
+  [[ $TOOL == opencode ]] && tool_dir=.opencode
+  if [[ $TARGET == project ]]; then
+    echo "$PROJECT_DIR/$tool_dir"
+  elif [[ $TOOL == opencode ]]; then
+    echo "${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
+  else
+    echo "$HOME/.claude"
+  fi
 }
 
 settings_file() { echo "$(target_dir)/settings.json"; }
@@ -169,33 +195,61 @@ hook_command() { # script
   fi
 }
 
-# Sets SRC (repo source) and DEST (install location) for one item.
-# A hook installs its script, not its folder.
+# Sets SRC (repo source) and DEST (install location) for one item, plus the
+# per-item flags. A Claude Code hook installs its script; an OpenCode hook
+# installs the plugin directory named by "opencode-plugin" in hook.json, and is
+# unavailable when there is none.
 item_paths() { # category name
   local t
   t=$(target_dir)
+  ITEM_COPY=$COPY
+  ITEM_GENERATED=0
+  ITEM_AVAILABLE=1
   case $1 in
-    agents) SRC="$REPO_DIR/agents/$2.md"; DEST="$t/agents/$2.md" ;;
+    agents)
+      ITEM_GENERATED=$([[ $TOOL == opencode ]] && echo 1 || echo 0)
+      if [[ $TOOL == opencode ]]; then
+        SRC="$RENDER_DIR/agents/$2.md"
+        render_opencode_agent "$REPO_DIR/agents/$2.md" "$SRC"
+      else
+        SRC="$REPO_DIR/agents/$2.md"
+      fi
+      [[ $ITEM_GENERATED == 1 ]] && ITEM_COPY=1
+      DEST="$t/agents/$2.md" ;;
     skills) SRC="$REPO_DIR/skills/$2"; DEST="$t/skills/$2" ;;
     hooks)
       load_hook "$2"
-      SRC="$REPO_DIR/hooks/$2/$HOOK_SCRIPT"
-      DEST="$t/hooks/$HOOK_SCRIPT" ;;
+      if [[ $TOOL == opencode ]]; then
+        if [[ -z $HOOK_PLUGIN ]]; then
+          ITEM_AVAILABLE=0
+          return 0
+        fi
+        SRC="$REPO_DIR/plugins/$HOOK_PLUGIN"
+        DEST="$t/plugins/$HOOK_PLUGIN"
+      else
+        SRC="$REPO_DIR/hooks/$2/$HOOK_SCRIPT"
+        DEST="$t/hooks/$HOOK_SCRIPT"
+      fi ;;
   esac
 }
 
-# Reads hooks/<name>/hook.json into HOOK_EVENT, HOOK_MATCHER and HOOK_SCRIPT.
+# Reads hooks/<name>/hook.json into HOOK_EVENT, HOOK_MATCHER, HOOK_SCRIPT and
+# HOOK_PLUGIN (the OpenCode port under plugins/, when there is one).
 load_hook() { # name
   local manifest="$REPO_DIR/hooks/$1/hook.json"
   HOOK_EVENT=$(jq -r '.event // empty' "$manifest")
   HOOK_MATCHER=$(jq -r '.matcher // empty' "$manifest")
   HOOK_SCRIPT=$(jq -r '.script // empty' "$manifest")
+  HOOK_PLUGIN=$(jq -r '."opencode-plugin" // empty' "$manifest")
   [[ -n $HOOK_EVENT && -n $HOOK_SCRIPT ]] || die "$manifest needs \"event\" and \"script\""
+  if [[ -n $HOOK_PLUGIN && ! -f $REPO_DIR/plugins/$HOOK_PLUGIN/index.ts ]]; then
+    die "$manifest names plugin '$HOOK_PLUGIN' but plugins/$HOOK_PLUGIN/index.ts is missing"
+  fi
 }
 
 # True when DEST already holds exactly what SRC would install.
 is_current() { # src dest
-  if [[ $COPY == 1 ]]; then
+  if [[ $ITEM_COPY == 1 ]]; then
     [[ -e $2 && ! -L $2 ]] && diff -rq "$1" "$2" >/dev/null
   else
     [[ -L $2 && $(readlink "$2") == "$1" ]]
@@ -207,6 +261,8 @@ exists() { [[ -e $1 || -L $1 ]]; }
 item_status() { # src dest
   if is_current "$1" "$2"; then
     echo installed
+  elif [[ $ITEM_GENERATED == 1 ]] && exists "$2" && [[ ! -L $2 ]] && opencode_generated "$2"; then
+    echo "installed, out of date"
   elif exists "$2"; then
     echo "exists, not from this repo"
   else
@@ -218,11 +274,17 @@ item_status() { # src dest
 
 place() { # src dest
   mkdir -p "$(dirname "$2")"
-  if [[ $COPY == 1 ]]; then cp -R "$1" "$2"; else ln -sfn "$1" "$2"; fi
+  if [[ $ITEM_COPY == 1 ]]; then cp -R "$1" "$2"; else ln -sfn "$1" "$2"; fi
 }
 
 remove_path() { # dest
-  if [[ $COPY == 1 ]]; then rm -rf "$1"; else rm "$1"; fi
+  if [[ $ITEM_COPY == 1 ]]; then rm -rf "$1"; else rm "$1"; fi
+}
+
+# A file that this installer generated (an OpenCode agent) is replaced without
+# --force when it is out of date; anything else not from this repo needs it.
+replaceable() { # dest
+  [[ $ITEM_GENERATED == 1 && ! -L $1 ]] && opencode_generated "$1"
 }
 
 install_item() { # label src dest
@@ -233,7 +295,7 @@ install_item() { # label src dest
     return 0
   fi
   if exists "$dest"; then
-    if [[ $FORCE != 1 ]]; then
+    if [[ $FORCE != 1 ]] && ! replaceable "$dest"; then
       warn "skipped $label: $dest exists and is not from this repo (use --force to replace it)"
       SKIPPED=$((SKIPPED + 1))
       return 0
@@ -256,7 +318,8 @@ install_item() { # label src dest
 
 uninstall_item() { # label src dest
   local label=$1 src=$2 dest=$3
-  if is_current "$src" "$dest"; then
+  # A generated file is ours even when it is out of date.
+  if is_current "$src" "$dest" || replaceable "$dest"; then
     if [[ $DRY_RUN == 1 ]]; then
       log "[dry-run] would remove $label"
     else
@@ -313,25 +376,34 @@ apply_category() { # category
   local cat=$1 name
   while IFS= read -r name; do
     item_paths "$cat" "$name"
+    if [[ $ITEM_AVAILABLE == 0 ]]; then
+      log "skipped $cat $name: not available for OpenCode (no plugin port)"
+      SKIPPED=$((SKIPPED + 1))
+      continue
+    fi
     if [[ $ACTION == uninstall ]]; then
       uninstall_item "$cat $name" "$SRC" "$DEST"
-      if [[ $cat == hooks ]]; then unregister_hook "$name"; fi
+      if [[ $cat == hooks && $TOOL == claude ]]; then unregister_hook "$name"; fi
     else
       install_item "$cat $name" "$SRC" "$DEST"
-      if [[ $cat == hooks ]]; then register_hook "$name"; fi
+      if [[ $cat == hooks && $TOOL == claude ]]; then register_hook "$name"; fi
     fi
   done < <(resolve "$cat")
 }
 
 list_status() {
   local cat name
-  log "target: $(target_dir)"
+  log "target: $(target_dir) ($TOOL)"
   for cat in "${CATEGORIES[@]}"; do
     echo "$cat:"
     while IFS= read -r name; do
       item_paths "$cat" "$name"
+      if [[ $ITEM_AVAILABLE == 0 ]]; then
+        printf '  %-24s not available for OpenCode\n' "$name"
+        continue
+      fi
       printf '  %-24s %s' "$name" "$(item_status "$SRC" "$DEST")"
-      if [[ $cat == hooks ]]; then
+      if [[ $cat == hooks && $TOOL == claude ]]; then
         if hook_registered "$HOOK_EVENT" "$(hook_command "$HOOK_SCRIPT")"; then
           printf ', registered'
         else
@@ -346,7 +418,8 @@ list_status() {
 check_deps() {
   local file
   if [[ -z ${WANT[hooks]:-} ]]; then return 0; fi
-  command -v jq >/dev/null || die "jq is required to register hooks"
+  command -v jq >/dev/null || die "jq is required to read hook manifests"
+  if [[ $TOOL != claude ]]; then return 0; fi
   file=$(settings_file)
   if [[ -f $file ]] && ! jq -e . "$file" >/dev/null 2>&1; then
     die "$file is not valid JSON; fix it and re-run"
@@ -404,7 +477,7 @@ EOF
 
 ask_target() {
   local choice dir
-  read -r -p "Where? 1) global (~/.claude)  2) a project  [1]: " choice
+  read -r -p "Where? 1) global ($(target_dir))  2) a project  [1]: " choice
   if [[ ${choice:-1} == 2 ]]; then
     read -r -p "Project directory [$PWD]: " dir
     PROJECT_DIR=$(cd "${dir:-$PWD}" && pwd) || die "not a directory: $dir"
