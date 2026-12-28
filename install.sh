@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Install this library's agents, skills and hooks into Claude Code or OpenCode.
+# Install this library's agents, commands, skills and hooks into Claude Code or OpenCode.
 #
 # Usage: ./install.sh [action] [selection] [options]   (./install.sh --help)
 #
@@ -10,7 +10,7 @@ set -euo pipefail
 
 readonly REPO_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 readonly TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
-readonly CATEGORIES=(agents skills hooks)
+readonly CATEGORIES=(agents commands skills hooks)
 
 # shellcheck source=scripts/lib/settings.sh
 source "$REPO_DIR/scripts/lib/settings.sh"
@@ -51,8 +51,9 @@ usage() {
 Usage: ./install.sh [action] [selection] [options]
 
 Selection (combine freely; a bare category flag selects the whole category):
-  --all                  every agent, skill and hook
+  --all                  every agent, command, skill and hook
   --agents [a,b,...]     agents (all, or only the named ones)
+  --commands [a,b,...]   slash commands
   --skills [a,b,...]     skills
   --hooks  [a,b,...]     hooks (OpenCode: only hooks with a plugin port)
 
@@ -79,7 +80,7 @@ parse_args() {
     case $1 in
       --all)
         for cat in "${CATEGORIES[@]}"; do WANT[$cat]=all; done ;;
-      --agents|--skills|--hooks)
+      --agents|--commands|--skills|--hooks)
         cat=${1#--}
         val=all
         if [[ $# -gt 1 && $2 != -* ]]; then val=$2; shift; fi
@@ -121,6 +122,13 @@ parse_args() {
 list_agents() {
   local f
   for f in "$REPO_DIR"/agents/*.md; do
+    if [[ -f $f ]]; then basename "$f" .md; fi
+  done
+}
+
+list_commands() {
+  local f
+  for f in "$REPO_DIR"/commands/*.md; do
     if [[ -f $f ]]; then basename "$f" .md; fi
   done
 }
@@ -216,6 +224,7 @@ item_paths() { # category name
       fi
       [[ $ITEM_GENERATED == 1 ]] && ITEM_COPY=1
       DEST="$t/agents/$2.md" ;;
+    commands) SRC="$REPO_DIR/commands/$2.md"; DEST="$t/commands/$2.md" ;;
     skills) SRC="$REPO_DIR/skills/$2"; DEST="$t/skills/$2" ;;
     hooks)
       load_hook "$2"
@@ -438,7 +447,7 @@ pick_items() {
       printf '  %2d) %-7s %s\n' "${#entries[@]}" "$cat" "$name"
     done < <("list_$cat")
   done
-  [[ ${#entries[@]} -gt 0 ]] || die "no agents, skills or hooks found"
+  [[ ${#entries[@]} -gt 0 ]] || die "no agents, commands, skills or hooks found"
   local answer
   read -r -p "Numbers, space-separated (e.g. 1 4 7): " answer
   for n in $answer; do
@@ -454,23 +463,25 @@ pick_items() {
 }
 
 interactive_select() {
-  [[ -t 0 ]] || die "nothing selected. Pass --all, --agents, --skills or --hooks (see --help)"
+  [[ -t 0 ]] || die "nothing selected. Pass --all, --agents, --commands, --skills or --hooks (see --help)"
   cat <<EOF
 What do you want to $ACTION?
-  1) Everything (agents, skills, hooks)
+  1) Everything (agents, commands, skills, hooks)
   2) Agents
-  3) Skills
-  4) Hooks
-  5) Pick individual items
+  3) Commands
+  4) Skills
+  5) Hooks
+  6) Pick individual items
 EOF
   local choice
-  read -r -p "Choice [1-5]: " choice
+  read -r -p "Choice [1-6]: " choice
   case $choice in
-    1) WANT[agents]=all; WANT[skills]=all; WANT[hooks]=all ;;
+    1) WANT[agents]=all; WANT[commands]=all; WANT[skills]=all; WANT[hooks]=all ;;
     2) WANT[agents]=all ;;
-    3) WANT[skills]=all ;;
-    4) WANT[hooks]=all ;;
-    5) pick_items ;;
+    3) WANT[commands]=all ;;
+    4) WANT[skills]=all ;;
+    5) WANT[hooks]=all ;;
+    6) pick_items ;;
     *) die "invalid choice: $choice" ;;
   esac
 }

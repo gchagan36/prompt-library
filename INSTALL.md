@@ -1,6 +1,6 @@
 # Installing
 
-`install.sh` links this library's agents, skills and hooks into Claude Code, or their OpenCode equivalents into OpenCode (`--tool opencode`). Install everything, one category, or only the items you name. Run it again any time: items already in place are left alone.
+`install.sh` links this library's agents, commands, skills and hooks into Claude Code, or their OpenCode equivalents into OpenCode (`--tool opencode`). Install everything, one category, or only the items you name. Run it again any time: items already in place are left alone.
 
 ## Requirements
 
@@ -26,6 +26,7 @@ Restart Claude Code or open a new session so it picks up the changes. OpenCode r
 | Kind | Source in this repo | Installed to (global) |
 |---|---|---|
 | Agent | `agents/<name>.md` | `~/.claude/agents/<name>.md` |
+| Command | `commands/<name>.md` | `~/.claude/commands/<name>.md` |
 | Skill | `skills/<name>/` (folder with `SKILL.md`) | `~/.claude/skills/<name>/` |
 | Hook | `hooks/<name>/` (folder with `hook.json`) | script linked to `~/.claude/hooks/`, and registered in `~/.claude/settings.json` |
 
@@ -34,8 +35,11 @@ Restart Claude Code or open a new session so it picks up the changes. OpenCode r
 | Kind | Source in this repo | Installed to (global) |
 |---|---|---|
 | Agent | `agents/<name>.md`, translated (see below) | `~/.config/opencode/agents/<name>.md` |
+| Command | `commands/<name>.md` (same format) | `~/.config/opencode/commands/<name>.md` |
 | Skill | `skills/<name>/` (same `SKILL.md` format) | `~/.config/opencode/skills/<name>/` |
 | Hook | `plugins/<plugin>/` (folder with `index.ts`) | `~/.config/opencode/plugins/<plugin>/`, discovered automatically |
+
+Commands are format-compatible and linked as-is for both tools. Keep their frontmatter to `description` and write arguments with `$ARGUMENTS` so Claude Code and OpenCode expand them the same way. `commands/review-pr.md` delegates to the `code-reviewer`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer` and `code-simplifier` agents; install those agents alongside it for the full multi-agent pass (it falls back to doing a lens inline when an agent is missing).
 
 OpenCode hooks are plugins, not scripts: Claude Code's hook events have no OpenCode equivalent. A hook is portable when its `hook.json` names a plugin with `"opencode-plugin": "<folder under plugins/>"`; the installer links that folder. Hooks without one (`worktree-create`, whose job OpenCode's built-in worktree tool already does) are reported as *not available for OpenCode* and skipped.
 
@@ -56,14 +60,16 @@ OpenCode also reads `~/.claude/skills` directly, so a Claude Code skills install
 
 | Command | Installs |
 |---|---|
-| `./install.sh --all` | every agent, skill and hook |
+| `./install.sh --all` | every agent, command, skill and hook |
 | `./install.sh --agents` | all agents |
+| `./install.sh --commands` | all commands |
 | `./install.sh --skills` | all skills |
 | `./install.sh --hooks` | all hooks |
 | `./install.sh --skills --hooks` | skills and hooks, no agents |
 | `./install.sh --agents planner,debugger` | only those two agents |
+| `./install.sh --commands review-pr --tool opencode` | one command, for OpenCode |
 | `./install.sh --skills vault-distill --hooks worktree-create` | one skill and one hook |
-| `./install.sh --all --tool opencode` | every agent, skill and hook, for OpenCode |
+| `./install.sh --all --tool opencode` | every agent, command, skill and hook, for OpenCode |
 | `./install.sh --tool opencode --agents planner --hooks block-ai-attribution` | one translated agent and the plugin, for OpenCode |
 | `./install.sh` (in a terminal) | interactive menu: everything, a category, or pick items by number |
 
@@ -142,8 +148,8 @@ Copies are standalone. They won't pick up later edits to this repo, so re-run th
 
 | Option | Effect |
 |---|---|
-| `--all` | every agent, skill and hook |
-| `--agents [a,b]`, `--skills [a,b]`, `--hooks [a,b]` | a category; with no names, the whole category |
+| `--all` | every agent, command, skill and hook |
+| `--agents [a,b]`, `--commands [a,b]`, `--skills [a,b]`, `--hooks [a,b]` | a category; with no names, the whole category |
 | `--tool claude\|opencode` | install for Claude Code (default) or OpenCode |
 | `--list` | show availability and install status |
 | `--uninstall` | remove what this repo installed for the selection |
@@ -153,6 +159,20 @@ Copies are standalone. They won't pick up later edits to this repo, so re-run th
 | `--force` | replace files not from this repo (backed up first) |
 | `--dry-run` | show what would change |
 | `-h`, `--help` | show usage |
+
+## Adding a new command
+
+Create `commands/<name>.md` with a `description` in frontmatter and the prompt body below it. Use `$ARGUMENTS` (or `$1`, `$2`) where arguments belong so both Claude Code and OpenCode substitute them:
+
+```markdown
+---
+description: Review a pull request
+---
+
+Review $ARGUMENTS for bugs and missing tests.
+```
+
+`./install.sh --list` shows it, and `./install.sh --commands <name>` installs it.
 
 ## Adding a new hook
 

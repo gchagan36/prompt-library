@@ -78,6 +78,7 @@ test_full_install() {
   check "exits 0" [ "$RC" -eq 0 ]
   check "every agent is linked" [ "$(count_links "$(claude)/agents")" -eq "$(ls "$REPO"/agents/*.md | wc -l)" ]
   check "planner links into the repo" is_link_to "$(claude)/agents/planner.md" "$REPO/agents/planner.md"
+  check "command links into the repo" is_link_to "$(claude)/commands/review-pr.md" "$REPO/commands/review-pr.md"
   check "skill links into the repo" is_link_to "$(claude)/skills/vault-distill" "$REPO/skills/vault-distill"
   check "hook script links into the repo" is_link_to "$(claude)/hooks/create-worktree.sh" "$REPO/hooks/worktree-create/create-worktree.sh"
   check "hook registered exactly once" [ "$(hook_count "$(claude)/settings.json")" -eq 1 ]
@@ -104,6 +105,7 @@ test_opencode_full_install() {
     effect: allow
   - action: grep'
   check "no tool-less agent in the repo" [ -z "$(grep -L '^tools:' "$REPO"/agents/*.md)" ]
+  check "command links into the repo" is_link_to "$(opencode)/commands/review-pr.md" "$REPO/commands/review-pr.md"
   check "skill links into the repo" is_link_to "$(opencode)/skills/vault-distill" "$REPO/skills/vault-distill"
   check "hook plugin links into the repo" is_link_to "$(opencode)/plugins/block-ai-attribution" "$REPO/plugins/block-ai-attribution"
   check "hook without a plugin port is skipped" contains "$OUT" "skipped hooks worktree-create"
@@ -146,6 +148,7 @@ test_opencode_uninstall() {
   run --all --uninstall --tool opencode
   check "exits 0" [ "$RC" -eq 0 ]
   check "generated agent removed" [ ! -e "$(opencode)/agents/planner.md" ]
+  check "command link removed" [ ! -e "$(opencode)/commands/review-pr.md" ]
   check "skill link removed" [ ! -e "$(opencode)/skills/vault-distill" ]
   check "plugin link removed" [ ! -e "$(opencode)/plugins/block-ai-attribution" ]
   check "unavailable hook is not an error" contains "$OUT" "skipped hooks worktree-create"
@@ -163,6 +166,19 @@ test_rerun_is_noop() {
   check "second run installs nothing" contains "$OUT" "done: 0 installed"
   check "settings.json unchanged" [ "$before" = "$after" ]
   check "re-run makes no backups" [ -z "$(ls -A "$(claude)" | grep '\.bak\.' || true)" ]
+}
+
+test_named_commands() {
+  echo "named commands"
+  new_env
+  run --commands review-pr --tool opencode
+  check "exits 0" [ "$RC" -eq 0 ]
+  check "command links into the repo" is_link_to "$(opencode)/commands/review-pr.md" "$REPO/commands/review-pr.md"
+  check "no agents directory created" [ ! -e "$(opencode)/agents" ]
+  check "no skills directory created" [ ! -e "$(opencode)/skills" ]
+  run --commands nope --tool opencode
+  check "unknown command rejected" [ "$RC" -ne 0 ]
+  check "names the bad item" contains "$OUT" "unknown commands 'nope'"
 }
 
 test_skills_only() {
@@ -265,6 +281,7 @@ EOF
   run --all --uninstall
   check "exits 0" [ "$RC" -eq 0 ]
   check "agent link removed" [ ! -e "$(claude)/agents/planner.md" ]
+  check "command link removed" [ ! -e "$(claude)/commands/review-pr.md" ]
   check "skill link removed" [ ! -e "$(claude)/skills/vault-distill" ]
   check "hook script removed" [ ! -e "$(claude)/hooks/create-worktree.sh" ]
   check "hook registration removed" [ "$(hook_count "$(claude)/settings.json")" -eq 0 ]
@@ -298,9 +315,11 @@ test_list() {
   run --list
   check "exits 0" [ "$RC" -eq 0 ]
   check "shows not-installed items before install" contains "$OUT" "planner"
-  run --agents planner
+  check "lists commands" contains "$OUT" "review-pr"
+  run --agents planner --commands review-pr
   run --list
   check "reports the installed agent" contains "$OUT" "planner                  installed"
+  check "reports the installed command" contains "$OUT" "review-pr                installed"
 }
 
 test_no_selection_without_tty() {
@@ -346,6 +365,7 @@ main() {
   test_rerun_is_noop
   test_skills_only
   test_named_agents
+  test_named_commands
   test_skills_and_hooks_combined
   test_unknown_name_rejected
   test_settings_merge_preserves_keys
