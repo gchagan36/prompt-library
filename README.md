@@ -12,6 +12,7 @@ prompts/
   analysis/   architecture, research, decision-making
 skills/       skill definitions (portable SKILL.md format, shared by Claude Code and OpenCode)
 agents/       subagent definitions (frontmatter + system prompt; translated for OpenCode on install)
+commands/     slash commands (portable markdown with description frontmatter, shared by both tools)
 hooks/        Claude Code hooks (one folder per hook, with a hook.json manifest)
 plugins/      OpenCode plugins (ports of hooks; "opencode-plugin" in hook.json names them)
 scripts/lib/  helpers sourced by install.sh
@@ -20,13 +21,14 @@ templates/    reusable document skeletons (ADRs, runbooks, PR bodies)
 
 ## Install
 
-`./install.sh` links agents, skills and hooks into `~/.claude` (or a single project); `--tool opencode` installs them into `~/.config/opencode` instead. Install everything, one category, or named items, and re-running is safe:
+`./install.sh` links agents, commands, skills and hooks into `~/.claude` (or a single project); `--tool opencode` installs them into `~/.config/opencode` instead. Install everything, one category, or named items, and re-running is safe:
 
 ```bash
 ./install.sh --all                                # everything, for Claude Code
 ./install.sh --all --tool opencode                # everything, for OpenCode
 ./install.sh --skills --hooks                     # categories
 ./install.sh --agents planner,debugger            # specific items
+./install.sh --commands review-pr --tool opencode # one command, for OpenCode
 ./install.sh                                      # interactive menu
 ```
 
