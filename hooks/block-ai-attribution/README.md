@@ -31,9 +31,10 @@ Case-insensitive match on any of:
 ```bash
 ../../install.sh --hooks block-ai-attribution                          # global
 ../../install.sh --hooks block-ai-attribution --project-dir ~/dev/app  # one project
+../../install.sh --tool opencode --hooks block-ai-attribution           # OpenCode plugin port
 ```
 
-That links the script into `~/.claude/hooks/` and registers it in `settings.json` under `PreToolUse` with the matcher `Bash|mcp__github__.*`. See [INSTALL.md](../../INSTALL.md).
+That links the script into `~/.claude/hooks/` and registers it in `settings.json` under `PreToolUse` with the matcher `Bash|mcp__github__.*`. For OpenCode, `hook.json` names the plugin port in `"opencode-plugin"`, and the installer links `plugins/block-ai-attribution/` instead; see its [README](../../plugins/block-ai-attribution/README.md) for what differs. See [INSTALL.md](../../INSTALL.md).
 
 <details>
 <summary>Manual install</summary>

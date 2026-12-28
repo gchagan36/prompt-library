@@ -45,6 +45,7 @@ check() { # description command...
 contains() { grep -qF -- "$2" <<<"$1"; }
 
 is_link_to() { [[ -L $1 && $(readlink "$1") == "$2" ]]; }
+regular_file() { [[ -f $1 && ! -L $1 ]]; }
 
 count_links() { find "$1" -maxdepth 1 -type l 2>/dev/null | wc -l; }
 
@@ -63,8 +64,10 @@ backup_has() {
 }
 
 claude() { echo "$FAKE_HOME/.claude"; }
+opencode() { echo "$FAKE_HOME/.config/opencode"; }
 
 jq_ok() { jq "$@" >/dev/null; }
+not() { ! "$@"; }
 
 # ---- cases -----------------------------------------------------------------
 
@@ -79,6 +82,73 @@ test_full_install() {
   check "hook script links into the repo" is_link_to "$(claude)/hooks/create-worktree.sh" "$REPO/hooks/worktree-create/create-worktree.sh"
   check "hook registered exactly once" [ "$(hook_count "$(claude)/settings.json")" -eq 1 ]
   check "fresh install makes no backups" [ -z "$(ls -A "$(claude)" | grep '\.bak\.' || true)" ]
+}
+
+test_opencode_full_install() {
+  echo "opencode: full install"
+  new_env
+  run --all --tool opencode
+  check "exits 0" [ "$RC" -eq 0 ]
+  check "every agent is a generated file" [ "$(find "$(opencode)/agents" -maxdepth 1 -type f | wc -l)" -eq "$(ls "$REPO"/agents/*.md | wc -l)" ]
+  check "agent is a regular file, not a symlink" regular_file "$(opencode)/agents/planner.md"
+  check "agent keeps its prompt body" contains "$(cat "$(opencode)/agents/planner.md")" "You are an expert planning specialist"
+  check "agent frontmatter is V2: no tools, model or name" not grep -qE '^(tools|model|name):' "$(opencode)/agents/planner.md"
+  check "agent is a subagent" contains "$(cat "$(opencode)/agents/planner.md")" "mode: subagent"
+  local architect
+  architect=$(cat "$(opencode)/agents/architect.md")
+  check "tools list becomes a permissions allowlist" contains "$architect" 'action: "*"
+    resource: "*"
+    effect: deny'
+  check "Claude tool names map to OpenCode actions" contains "$architect" '  - action: read
+    resource: "*"
+    effect: allow
+  - action: grep'
+  check "no tool-less agent in the repo" [ -z "$(grep -L '^tools:' "$REPO"/agents/*.md)" ]
+  check "skill links into the repo" is_link_to "$(opencode)/skills/vault-distill" "$REPO/skills/vault-distill"
+  check "hook plugin links into the repo" is_link_to "$(opencode)/plugins/block-ai-attribution" "$REPO/plugins/block-ai-attribution"
+  check "hook without a plugin port is skipped" contains "$OUT" "skipped hooks worktree-create"
+  check "no Claude settings.json created" [ ! -e "$(opencode)/settings.json" ]
+  check "~/.claude untouched" [ ! -e "$(claude)" ]
+  run --all --tool opencode
+  check "re-run installs nothing" contains "$OUT" "done: 0 installed"
+}
+
+test_opencode_stale_generated_file_replaced() {
+  echo "opencode: stale generated agent"
+  new_env
+  run --agents planner --tool opencode
+  echo "stale edit" >>"$(opencode)/agents/planner.md"
+  run --list --tool opencode
+  check "list reports it out of date" contains "$OUT" "planner                  installed, out of date"
+  run --agents planner --tool opencode
+  check "re-run replaces it without --force" contains "$OUT" "installed agents planner"
+  check "stale copy is backed up" [ -n "$(ls "$(opencode)"/agents/planner.md.bak.* 2>/dev/null)" ]
+  check "regenerated file is current" not grep -q "stale edit" "$(opencode)/agents/planner.md"
+  echo "mine" >"$(opencode)/agents/planner.md"
+  run --agents planner --tool opencode
+  check "a file without the generated marker is left alone" contains "$OUT" "skipped agents planner"
+}
+
+test_opencode_project_target() {
+  echo "opencode: project target"
+  new_env
+  run --skills --hooks --tool opencode --target project --project-dir "$PROJ"
+  check "exits 0" [ "$RC" -eq 0 ]
+  check "skill linked in the project" is_link_to "$PROJ/.opencode/skills/vault-distill" "$REPO/skills/vault-distill"
+  check "plugin linked in the project" is_link_to "$PROJ/.opencode/plugins/block-ai-attribution" "$REPO/plugins/block-ai-attribution"
+  check "global opencode dir untouched" [ ! -e "$(opencode)" ]
+}
+
+test_opencode_uninstall() {
+  echo "opencode: uninstall"
+  new_env
+  run --all --tool opencode
+  run --all --uninstall --tool opencode
+  check "exits 0" [ "$RC" -eq 0 ]
+  check "generated agent removed" [ ! -e "$(opencode)/agents/planner.md" ]
+  check "skill link removed" [ ! -e "$(opencode)/skills/vault-distill" ]
+  check "plugin link removed" [ ! -e "$(opencode)/plugins/block-ai-attribution" ]
+  check "unavailable hook is not an error" contains "$OUT" "skipped hooks worktree-create"
 }
 
 test_rerun_is_noop() {
@@ -289,6 +359,10 @@ main() {
   test_no_selection_without_tty
   test_malformed_settings_refused
   test_pretooluse_hook_with_matcher
+  test_opencode_full_install
+  test_opencode_stale_generated_file_replaced
+  test_opencode_project_target
+  test_opencode_uninstall
   echo
   echo "$PASSES passed, $FAILURES failed"
   [ "$FAILURES" -eq 0 ]

@@ -1,0 +1,13 @@
+{
+  "name": "prompt-library-block-ai-attribution",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "OpenCode plugin: denies shell commands that write AI attribution into commits, PRs, issues or releases",
+  "exports": {
+    ".": "./index.ts"
+  },
+  "scripts": {
+    "test": "node --test attribution.test.ts"
+  }
+}

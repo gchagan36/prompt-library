@@ -10,26 +10,27 @@ prompts/
   review/     code review, security review checklists
   writing/    docs, PR descriptions, explanations
   analysis/   architecture, research, decision-making
-skills/       Claude Code skill definitions (portable SKILL.md format)
-agents/       subagent definitions (frontmatter + system prompt)
+skills/       skill definitions (portable SKILL.md format, shared by Claude Code and OpenCode)
+agents/       subagent definitions (frontmatter + system prompt; translated for OpenCode on install)
 hooks/        Claude Code hooks (one folder per hook, with a hook.json manifest)
+plugins/      OpenCode plugins (ports of hooks; "opencode-plugin" in hook.json names them)
 scripts/lib/  helpers sourced by install.sh
-hooks/        Claude Code hook scripts, one folder per hook (script + README + tests)
 templates/    reusable document skeletons (ADRs, runbooks, PR bodies)
 ```
 
 ## Install
 
-`./install.sh` links agents, skills and hooks into `~/.claude` (or a single project). Install everything, one category, or named items, and re-running is safe:
+`./install.sh` links agents, skills and hooks into `~/.claude` (or a single project); `--tool opencode` installs them into `~/.config/opencode` instead. Install everything, one category, or named items, and re-running is safe:
 
 ```bash
-./install.sh --all                     # everything
-./install.sh --skills --hooks          # categories
-./install.sh --agents planner,debugger # specific items
-./install.sh                           # interactive menu
+./install.sh --all                                # everything, for Claude Code
+./install.sh --all --tool opencode                # everything, for OpenCode
+./install.sh --skills --hooks                     # categories
+./install.sh --agents planner,debugger            # specific items
+./install.sh                                      # interactive menu
 ```
 
-See [INSTALL.md](INSTALL.md) for every option, project installs, uninstalling, and adding a hook.
+See [INSTALL.md](INSTALL.md) for every option, project installs, uninstalling, adding a hook, and how agents are translated for OpenCode.
 
 ## Conventions
 
@@ -50,5 +51,6 @@ last-validated: YYYY-MM-DD
 ## Relationship to other config
 
 - `~/.claude/CLAUDE.md` + `~/.claude/rules/` — *always-on* behavior for Claude Code sessions.
+- `~/.config/opencode/opencode.json(c)` and `AGENTS.md` — the OpenCode equivalents.
 - This library — *on-demand* prompts and definitions you invoke deliberately or copy elsewhere.
 - Exocortex vault (`Knowledge/`) — durable *knowledge*; this repo is durable *tooling*. Link between them.
