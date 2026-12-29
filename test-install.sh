@@ -79,6 +79,8 @@ test_full_install() {
   check "every agent is linked" [ "$(count_links "$(claude)/agents")" -eq "$(ls "$REPO"/agents/*.md | wc -l)" ]
   check "planner links into the repo" is_link_to "$(claude)/agents/planner.md" "$REPO/agents/planner.md"
   check "command links into the repo" is_link_to "$(claude)/commands/review-pr.md" "$REPO/commands/review-pr.md"
+  check "plan command links into the repo" is_link_to "$(claude)/commands/plan.md" "$REPO/commands/plan.md"
+  check "every command is installed" [ "$(count_links "$(claude)/commands")" -eq "$(ls "$REPO"/commands/*.md | wc -l)" ]
   check "skill links into the repo" is_link_to "$(claude)/skills/vault-distill" "$REPO/skills/vault-distill"
   check "hook script links into the repo" is_link_to "$(claude)/hooks/create-worktree.sh" "$REPO/hooks/worktree-create/create-worktree.sh"
   check "hook registered exactly once" [ "$(hook_count "$(claude)/settings.json")" -eq 1 ]
@@ -106,6 +108,8 @@ test_opencode_full_install() {
   - action: grep'
   check "no tool-less agent in the repo" [ -z "$(grep -L '^tools:' "$REPO"/agents/*.md)" ]
   check "command links into the repo" is_link_to "$(opencode)/commands/review-pr.md" "$REPO/commands/review-pr.md"
+  check "plan command links into the repo" is_link_to "$(opencode)/commands/plan.md" "$REPO/commands/plan.md"
+  check "every command is installed" [ "$(count_links "$(opencode)/commands")" -eq "$(ls "$REPO"/commands/*.md | wc -l)" ]
   check "skill links into the repo" is_link_to "$(opencode)/skills/vault-distill" "$REPO/skills/vault-distill"
   check "hook plugin links into the repo" is_link_to "$(opencode)/plugins/block-ai-attribution" "$REPO/plugins/block-ai-attribution"
   check "hook without a plugin port is skipped" contains "$OUT" "skipped hooks worktree-create"
@@ -316,10 +320,22 @@ test_list() {
   check "exits 0" [ "$RC" -eq 0 ]
   check "shows not-installed items before install" contains "$OUT" "planner"
   check "lists commands" contains "$OUT" "review-pr"
-  run --agents planner --commands review-pr
+  check "lists plan" contains "$OUT" "plan"
+  run --agents planner --commands review-pr,plan
   run --list
   check "reports the installed agent" contains "$OUT" "planner                  installed"
   check "reports the installed command" contains "$OUT" "review-pr                installed"
+  check "reports the installed plan" contains "$OUT" "plan                     installed"
+}
+
+test_plan_command_is_portable() {
+  echo "plan command"
+  local file="$REPO/commands/plan.md"
+  check "frontmatter is description only" [ "$(sed -n '2p' "$file")" = "description: Restate requirements, assess risks, and create step-by-step implementation plan. WAIT for user CONFIRM before touching any code." ]
+  check "no Claude-only argument-hint" not grep -q '^argument-hint:' "$file"
+  check "expands arguments" contains "$(cat "$file")" '$ARGUMENTS'
+  check "writes plans to .plans/" contains "$(cat "$file")" '.plans/{kebab-case-name}.plan.md'
+  check "does not write to .claude/plans/" not grep -q '\.claude/plans' "$file"
 }
 
 test_no_selection_without_tty() {
@@ -383,6 +399,7 @@ main() {
   test_opencode_stale_generated_file_replaced
   test_opencode_project_target
   test_opencode_uninstall
+  test_plan_command_is_portable
   echo
   echo "$PASSES passed, $FAILURES failed"
   [ "$FAILURES" -eq 0 ]
