@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tests for install.sh. Every case runs against a throwaway HOME and project
-# directory, so the real ~/.claude is never touched.
+# Tests for install.sh, plus static portability checks on bundled commands.
+# Every case runs against a throwaway HOME and project directory, so the real
+# ~/.claude is never touched.
 set -euo pipefail
 
 readonly REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -21,6 +22,7 @@ FAILURES=0
 new_env() {
   FAKE_HOME=$(mktemp -d "$WORK/home.XXXX")
   PROJ=$(mktemp -d "$WORK/proj.XXXX")
+  OUT=""
 }
 
 run() { # install.sh args...
@@ -38,6 +40,9 @@ check() { # description command...
   else
     FAILURES=$((FAILURES + 1))
     echo "  FAIL  $desc"
+    printf '        cmd:'
+    printf ' %q' "$@"
+    echo
     echo "        output: ${OUT:-<none>}"
   fi
 }
@@ -67,7 +72,22 @@ claude() { echo "$FAKE_HOME/.claude"; }
 opencode() { echo "$FAKE_HOME/.config/opencode"; }
 
 jq_ok() { jq "$@" >/dev/null; }
-not() { ! "$@"; }
+# Passes only when the command exits 1 (e.g. grep found no match), so a missing
+# file or usage error (exit 2) is a failure, not a pass.
+not() { local rc=0; "$@" || rc=$?; [ "$rc" -eq 1 ]; }
+
+# True when line 1 is ---, the block closes with ---, and every non-blank line
+# inside it is a `description:` key.
+frontmatter_is_description_only() { # file
+  [[ -f $1 ]] || return 1
+  awk '
+    NR == 1 { if ($0 != "---") exit 1; next }
+    /^---$/ { closed = 1; exit }
+    /^[[:space:]]*$/ { next }
+    !/^description: / { exit 1 }
+    END { if (!closed) exit 1 }
+  ' "$1"
+}
 
 # ---- cases -----------------------------------------------------------------
 
@@ -78,9 +98,10 @@ test_full_install() {
   check "exits 0" [ "$RC" -eq 0 ]
   check "every agent is linked" [ "$(count_links "$(claude)/agents")" -eq "$(ls "$REPO"/agents/*.md | wc -l)" ]
   check "planner links into the repo" is_link_to "$(claude)/agents/planner.md" "$REPO/agents/planner.md"
-  check "command links into the repo" is_link_to "$(claude)/commands/review-pr.md" "$REPO/commands/review-pr.md"
-  check "plan command links into the repo" is_link_to "$(claude)/commands/plan.md" "$REPO/commands/plan.md"
-  check "every command is installed" [ "$(count_links "$(claude)/commands")" -eq "$(ls "$REPO"/commands/*.md | wc -l)" ]
+  local c
+  for c in "$REPO"/commands/*.md; do
+    check "command $(basename "$c") links into the repo" is_link_to "$(claude)/commands/$(basename "$c")" "$c"
+  done
   check "skill links into the repo" is_link_to "$(claude)/skills/vault-distill" "$REPO/skills/vault-distill"
   check "hook script links into the repo" is_link_to "$(claude)/hooks/create-worktree.sh" "$REPO/hooks/worktree-create/create-worktree.sh"
   check "hook registered exactly once" [ "$(hook_count "$(claude)/settings.json")" -eq 1 ]
@@ -107,9 +128,10 @@ test_opencode_full_install() {
     effect: allow
   - action: grep'
   check "no tool-less agent in the repo" [ -z "$(grep -L '^tools:' "$REPO"/agents/*.md)" ]
-  check "command links into the repo" is_link_to "$(opencode)/commands/review-pr.md" "$REPO/commands/review-pr.md"
-  check "plan command links into the repo" is_link_to "$(opencode)/commands/plan.md" "$REPO/commands/plan.md"
-  check "every command is installed" [ "$(count_links "$(opencode)/commands")" -eq "$(ls "$REPO"/commands/*.md | wc -l)" ]
+  local c
+  for c in "$REPO"/commands/*.md; do
+    check "command $(basename "$c") links into the repo" is_link_to "$(opencode)/commands/$(basename "$c")" "$c"
+  done
   check "skill links into the repo" is_link_to "$(opencode)/skills/vault-distill" "$REPO/skills/vault-distill"
   check "hook plugin links into the repo" is_link_to "$(opencode)/plugins/block-ai-attribution" "$REPO/plugins/block-ai-attribution"
   check "hook without a plugin port is skipped" contains "$OUT" "skipped hooks worktree-create"
@@ -153,6 +175,8 @@ test_opencode_uninstall() {
   check "exits 0" [ "$RC" -eq 0 ]
   check "generated agent removed" [ ! -e "$(opencode)/agents/planner.md" ]
   check "command link removed" [ ! -e "$(opencode)/commands/review-pr.md" ]
+  check "plan command link removed" [ ! -e "$(opencode)/commands/plan.md" ]
+  check "no command links left" [ "$(count_links "$(opencode)/commands")" -eq 0 ]
   check "skill link removed" [ ! -e "$(opencode)/skills/vault-distill" ]
   check "plugin link removed" [ ! -e "$(opencode)/plugins/block-ai-attribution" ]
   check "unavailable hook is not an error" contains "$OUT" "skipped hooks worktree-create"
@@ -286,6 +310,8 @@ EOF
   check "exits 0" [ "$RC" -eq 0 ]
   check "agent link removed" [ ! -e "$(claude)/agents/planner.md" ]
   check "command link removed" [ ! -e "$(claude)/commands/review-pr.md" ]
+  check "plan command link removed" [ ! -e "$(claude)/commands/plan.md" ]
+  check "no command links left" [ "$(count_links "$(claude)/commands")" -eq 0 ]
   check "skill link removed" [ ! -e "$(claude)/skills/vault-distill" ]
   check "hook script removed" [ ! -e "$(claude)/hooks/create-worktree.sh" ]
   check "hook registration removed" [ "$(hook_count "$(claude)/settings.json")" -eq 0 ]
@@ -320,7 +346,7 @@ test_list() {
   check "exits 0" [ "$RC" -eq 0 ]
   check "shows not-installed items before install" contains "$OUT" "planner"
   check "lists commands" contains "$OUT" "review-pr"
-  check "lists plan" contains "$OUT" "plan"
+  check "lists plan" grep -qE '^  plan +not installed$' <<<"$OUT"
   run --agents planner --commands review-pr,plan
   run --list
   check "reports the installed agent" contains "$OUT" "planner                  installed"
@@ -331,11 +357,14 @@ test_list() {
 test_plan_command_is_portable() {
   echo "plan command"
   local file="$REPO/commands/plan.md"
-  check "frontmatter is description only" [ "$(sed -n '2p' "$file")" = "description: Restate requirements, assess risks, and create step-by-step implementation plan. WAIT for user CONFIRM before touching any code." ]
-  check "no Claude-only argument-hint" not grep -q '^argument-hint:' "$file"
-  check "expands arguments" contains "$(cat "$file")" '$ARGUMENTS'
-  check "writes plans to .plans/" contains "$(cat "$file")" '.plans/{kebab-case-name}.plan.md'
-  check "does not write to .claude/plans/" not grep -q '\.claude/plans' "$file"
+  check "plan command exists" [ -f "$file" ]
+  check "frontmatter is description only" frontmatter_is_description_only "$file"
+  check "no Claude-only argument-hint" not grep -qE '^[[:space:]]*argument-hint:' "$file"
+  check "expands arguments" grep -qF -- '$ARGUMENTS' "$file"
+  check "writes plans under .plans/" grep -qF -- '.plans/{kebab-case-name}.plan.md' "$file"
+  check "does not write plans to .claude/plans/" not grep -qF -- '.claude/plans' "$file"
+  check "defines the stop-and-report cases" grep -qF -- 'Stop and Report' "$file"
+  check "gates implementation on confirmation" grep -qF -- 'Confirmation Gate' "$file"
 }
 
 test_no_selection_without_tty() {

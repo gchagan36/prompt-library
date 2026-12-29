@@ -1,22 +1,15 @@
 ---
 description: Restate requirements, assess risks, and create step-by-step implementation plan. WAIT for user CONFIRM before touching any code.
 ---
-<!-- provenance: ported from https://github.com/affaan-m/ECC/blob/f8070dd640f22d5f5e0469001e3883d167bb5e42/commands/plan.md (2026-12-29) -->
+<!-- provenance: ported from https://github.com/affaan-m/ECC/blob/f8070dd640f22d5f5e0469001e3883d167bb5e42/commands/plan.md (2026-12-29); adapted: plans go to .plans/, runs inline by default, input modes and PRD failure handling defined, PRD milestone update moved after confirmation -->
 
 # Plan Command
 
-This command creates a comprehensive implementation plan before writing any code. It accepts either free-form requirements or a PRD markdown file.
+This command creates a comprehensive implementation plan before writing any code. It accepts free-form text or a path to a markdown file.
 
-Run inline by default. Do not call a subagent by default. This keeps `/plan` usable whether or not the `planner` agent is installed.
+Run inline by default.
 
 Arguments: $ARGUMENTS
-
-## What This Command Does
-
-1. **Restate Requirements** - Clarify what needs to be built
-2. **Identify Risks** - Surface potential issues and blockers
-3. **Create Step Plan** - Break down implementation into phases
-4. **Wait for Confirmation** - MUST receive user approval before proceeding
 
 ## When to Use
 
@@ -32,23 +25,38 @@ Use `/plan` when:
 The assistant will:
 
 1. **Analyze the request** and restate requirements in clear terms
-2. **Ground the plan** in relevant codebase patterns when the repo is available
-3. **Break down into phases** with specific, actionable steps
-4. **Identify dependencies** between components
-5. **Assess risks** and potential blockers
-6. **Estimate complexity** (High/Medium/Low)
-7. **Present the plan** and WAIT for your explicit confirmation
+2. **Select the input mode** from the table below
+3. **Ground the plan** in relevant codebase patterns when the repo is available
+4. **Break down the work** into tasks or phases with specific, actionable steps and validation commands
+5. **Identify dependencies** between components
+6. **Assess risks** and potential blockers
+7. **Estimate complexity** (Small/Medium/Large)
+8. **Present the plan** (inline or as a `.plans/` artifact) and WAIT for your explicit confirmation
 
 ## Input Modes
 
 | Input | Mode | Behavior |
 |---|---|---|
-| `path/to/name.prd.md` | PRD artifact mode | Read the PRD, pick the next pending delivery milestone or implementation phase, and write `.plans/{name}.plan.md` |
-| Any other markdown path | Reference mode | Read the file as context and produce an inline plan |
+| A single existing path ending in `.prd.md` | PRD artifact mode | Read the PRD, pick the next pending milestone, and write `.plans/{kebab-case-name}.plan.md` |
+| A legacy PRD at `.claude/PRPs/prds/*.md` | PRD artifact mode (back-compat) | Same as above using legacy `Implementation Phases`; read without migrating its path |
+| Any other existing file path | Reference mode | Read the file as context and produce an inline plan |
 | Free-form text | Conversational mode | Produce an inline plan |
 | Empty input | Clarification mode | Ask what should be planned |
 
-In PRD artifact mode, create `.plans/` if needed. If the PRD contains a `Delivery Milestones` table, update only the selected row from `pending` to `in-progress` and set its `Plan` cell to the generated plan path. If the PRD uses the legacy `.claude/PRPs/prds/` format with `Implementation Phases`, read it without migrating paths.
+Treat the input as PRD artifact mode only when the whole argument is a single existing path ending in `.prd.md` (case-sensitive). If a given path does not exist, stop and report it; do not guess or fall back to another mode. Free-form text that merely mentions a `.prd.md` path is conversational mode.
+
+`{kebab-case-name}` is the PRD file's basename without `.prd.md`, lowercased, with each run of non-alphanumeric characters replaced by a single hyphen.
+
+In PRD artifact mode, create `.plans/` if needed and select the first row marked `pending` in the PRD's `Delivery Milestones` table, in table order. Do not edit the PRD yet. If the PRD has no `Delivery Milestones` table and uses the legacy `Implementation Phases` format, select the first uncompleted phase instead.
+
+### Stop and Report
+
+Stop and report the exact problem without editing any files when:
+- the given path does not exist or cannot be read
+- the PRD has no `pending` milestone row (and, in the legacy format, no uncompleted phase)
+- the `Delivery Milestones` table has no `Plan` column
+- `.plans/` cannot be created
+- the target plan file already exists — ask before overwriting it
 
 ## Pattern Grounding
 
@@ -66,7 +74,7 @@ If no similar code exists, state that explicitly. Do not invent a pattern.
 
 ## PRD Artifact Output
 
-When called with a `.prd.md` file, write the plan to `.plans/{kebab-case-name}.plan.md` using this structure:
+When called in PRD artifact mode, write the plan to `.plans/{kebab-case-name}.plan.md` using this structure:
 
 ````markdown
 # Plan: {Feature Name}
@@ -111,74 +119,72 @@ When called with a `.prd.md` file, write the plan to `.plans/{kebab-case-name}.p
 - [ ] Patterns mirrored, not reinvented
 ````
 
-After writing the artifact, report its path and WAIT for confirmation before writing code.
+After writing the artifact, report its path. Apply the PRD milestone update only after confirmation (see Confirmation Gate).
 
 ## Example Usage
 
 ```
-User: /plan I need to add real-time notifications when markets resolve
+User: /plan Add rate limiting to the public API
 
 Assistant:
-# Implementation Plan: Real-Time Market Resolution Notifications
+# Plan: Rate Limiting for the Public API
 
-## Requirements Restatement
-- Send notifications to users when markets they're watching resolve
-- Support multiple notification channels (in-app, email, webhook)
-- Ensure notifications are delivered reliably
-- Include market outcome and user's position result
+**Complexity**: Medium
 
-## Implementation Phases
+## Summary
+Add per-API-key rate limiting to protect the public endpoints. Requests over the limit receive 429 responses with a Retry-After header.
 
-### Phase 1: Database Schema
-- Add notifications table with columns: id, user_id, market_id, type, status, created_at
-- Add user_notification_preferences table for channel preferences
-- Create indexes on user_id and market_id for performance
+## Patterns to Mirror
+| Category | Source | Pattern |
+|---|---|---|
+| Naming | `src/api/routes.ts:12` | Routes use `<resource>.<action>` handler names |
+| Errors | `src/api/errors.ts:40` | Errors are thrown as `HttpError(status, message)` |
+| Tests | `test/api/routes.test.ts:8` | Supertest against the app with per-test fixtures |
 
-### Phase 2: Notification Service
-- Create notification service in lib/notifications.ts
-- Implement notification queue using BullMQ/Redis
-- Add retry logic for failed deliveries
-- Create notification templates
+## Files to Change
+| File | Action | Why |
+|---|---|---|
+| `src/api/middleware/rateLimit.ts` | CREATE | Token-bucket limiter keyed by API key |
+| `src/api/app.ts` | UPDATE | Register the middleware for public routes |
+| `test/api/rateLimit.test.ts` | CREATE | Cover under-limit, over-limit, and reset behavior |
 
-### Phase 3: Integration Points
-- Hook into market resolution logic (when status changes to "resolved")
-- Query all users with positions in market
-- Enqueue notifications for each user
+## Tasks
+### Task 1: Rate limit middleware
+- **Action**: Implement a token-bucket limiter keyed by API key
+- **Mirror**: `HttpError` usage in `src/api/errors.ts`
+- **Validate**: `npm test -- rateLimit`
 
-### Phase 4: Frontend Components
-- Create NotificationBell component in header
-- Add NotificationList modal
-- Implement real-time updates via Supabase subscriptions
-- Add notification preferences page
+### Task 2: Wire into the app
+- **Action**: Register the middleware on public routes and add `Retry-After`
+- **Mirror**: Middleware registration in `src/api/app.ts`
+- **Validate**: `npm test`
 
-## Dependencies
-- Redis (for queue)
-- Email service (SendGrid/Resend)
-- Supabase real-time subscriptions
+## Validation
+```bash
+npm test
+```
 
 ## Risks
-- HIGH: Email deliverability (SPF/DKIM required)
-- MEDIUM: Performance with 1000+ users per market
-- MEDIUM: Notification spam if markets resolve frequently
-- LOW: Real-time subscription overhead
+| Risk | Likelihood | Mitigation |
+|---|---|---|
+| Limit chosen too low blocks legitimate clients | Medium | Make limits configurable per key; document defaults |
+| In-memory store resets on deploy | High | Accept for v1 or use the shared store pattern in `src/cache.ts` |
 
-## Estimated Complexity: MEDIUM
-- Backend: 4-6 hours
-- Frontend: 3-4 hours
-- Testing: 2-3 hours
-- Total: 9-13 hours
+## Acceptance
+- [ ] All tasks complete
+- [ ] Validation passes
+- [ ] Patterns mirrored, not reinvented
 
 **WAITING FOR CONFIRMATION**: Proceed with this plan? (yes/no/modify)
 ```
 
-## Important Notes
+## Confirmation Gate
 
-**CRITICAL**: This command will **NOT** write any code until you explicitly confirm the plan with "yes" or "proceed" or similar affirmative response.
+**CRITICAL**: This command will **NOT** write any code until the user explicitly confirms the plan with "yes" or "proceed" or another clear affirmative.
 
-If you want changes, respond with:
-- "modify: [your changes]"
-- "different approach: [alternative]"
-- "skip phase 2 and do phase 3 first"
+- **Affirmative** ("yes", "proceed", "go ahead"): begin implementation. In PRD artifact mode, first update the selected `Delivery Milestones` row from `pending` to `in-progress` and set its `Plan` cell to the generated plan path.
+- **Rejection** ("no", "cancel", "stop"): end the command without writing code and without changing the PRD or any other file.
+- **Changes** ("modify: [changes]", "different approach: [alternative]", "skip task 2 and do task 3 first"): revise the plan and WAIT for confirmation again.
 
 ## Integration with Other Commands
 
@@ -187,10 +193,8 @@ After planning:
 - Use `/review-pr` to review the completed implementation
 - Use the `pr-review-fix-loop` skill to run an iterative review-and-fix loop on a pull request
 
-> **Need requirements first?** Pass free-form requirements and `/plan` produces an inline plan. Save them as `path/to/name.prd.md` first to get a plan file written to `.plans/`.
-
 ## Optional Planner Agent
 
-This library ships a `planner` agent (`agents/planner.md`). Use it only when the local runtime exposes that subagent and the user explicitly asks you to delegate planning.
+This library ships a `planner` agent (`agents/planner.md`). Do not call a subagent by default; this keeps `/plan` usable whether or not the `planner` agent is installed. Use it only when the local runtime exposes that subagent and the user explicitly asks you to delegate planning.
 
-If the `planner` subagent is unavailable, continue planning inline instead of surfacing an "Agent type 'planner' not found" error.
+If the `planner` subagent is unavailable or fails, tell the user explicitly (name the failure and say the plan is continuing inline) and continue planning inline.

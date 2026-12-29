@@ -39,7 +39,7 @@ Restart Claude Code or open a new session so it picks up the changes. OpenCode r
 | Skill | `skills/<name>/` (same `SKILL.md` format) | `~/.config/opencode/skills/<name>/` |
 | Hook | `plugins/<plugin>/` (folder with `index.ts`) | `~/.config/opencode/plugins/<plugin>/`, discovered automatically |
 
-Commands are format-compatible and linked as-is for both tools. Keep their frontmatter to `description` and write arguments with `$ARGUMENTS` so Claude Code and OpenCode expand them the same way. `commands/plan.md` turns requirements or a `.prd.md` file into an implementation plan; in PRD mode it writes plan files to `.plans/` in the project, and it runs inline without needing the `planner` agent. `commands/review-pr.md` delegates to the `code-reviewer`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer` and `code-simplifier` agents; install those agents alongside it for the full multi-agent pass (it falls back to doing a lens inline when an agent is missing).
+Commands are format-compatible and linked as-is for both tools. `plan` turns requirements or a `.prd.md` file into an implementation plan; in PRD mode it writes plan files to `.plans/` in the project. `review-pr` delegates to the `code-reviewer`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer` and `code-simplifier` agents; install those for the full multi-agent pass (a missing agent's lens is run inline).
 
 OpenCode hooks are plugins, not scripts: Claude Code's hook events have no OpenCode equivalent. A hook is portable when its `hook.json` names a plugin with `"opencode-plugin": "<folder under plugins/>"`; the installer links that folder. Hooks without one (`worktree-create`, whose job OpenCode's built-in worktree tool already does) are reported as *not available for OpenCode* and skipped.
 
@@ -115,7 +115,7 @@ For hooks, the line also shows whether the hook is registered in `settings.json`
 
 ## Updating
 
-Items are symlinks, so updating is a `git pull`. Run `./install.sh` again only if you've added a new agent, skill or hook, or (for OpenCode) after editing an agent, since those are generated copies. Re-running is safe.
+Items are symlinks, so updating is a `git pull`. Run `./install.sh` again only if you've added a new agent, command, skill or hook, or (for OpenCode) after editing an agent, since those are generated copies. Re-running is safe.
 
 ## Removing
 
@@ -162,7 +162,7 @@ Copies are standalone. They won't pick up later edits to this repo, so re-run th
 
 ## Adding a new command
 
-Create `commands/<name>.md` with a `description` in frontmatter and the prompt body below it. Use `$ARGUMENTS` (or `$1`, `$2`) where arguments belong so both Claude Code and OpenCode substitute them:
+Create `commands/<name>.md` with a `description` in frontmatter and the prompt body below it. Keep frontmatter to `description` only and write arguments with `$ARGUMENTS` (or `$1`, `$2`) where they belong, so Claude Code and OpenCode expand them the same way:
 
 ```markdown
 ---
