@@ -1,7 +1,7 @@
 ---
 description: Restate requirements, assess risks, and create step-by-step implementation plan. WAIT for user CONFIRM before touching any code.
 ---
-<!-- provenance: ported from https://github.com/affaan-m/ECC/blob/f8070dd640f22d5f5e0469001e3883d167bb5e42/commands/plan.md (2026-12-29); adapted: plans go to .plans/, runs inline by default, input modes and PRD failure handling defined, PRD milestone update moved after confirmation -->
+<!-- provenance: ported from https://github.com/affaan-m/ECC/blob/f8070dd640f22d5f5e0469001e3883d167bb5e42/commands/plan.md (2026-05-12); adapted: plans go to .plans/, runs inline by default, input modes and PRD failure handling defined, per-milestone plan filenames, PRD milestone update moved after confirmation -->
 
 # Plan Command
 
@@ -37,26 +37,28 @@ The assistant will:
 
 | Input | Mode | Behavior |
 |---|---|---|
-| A single existing path ending in `.prd.md` | PRD artifact mode | Read the PRD, pick the next pending milestone, and write `.plans/{kebab-case-name}.plan.md` |
-| A legacy PRD at `.claude/PRPs/prds/*.md` | PRD artifact mode (back-compat) | Same as above using legacy `Implementation Phases`; read without migrating its path |
+| An existing path ending in `.prd.md` | PRD artifact mode | Read the PRD, select the next `pending` milestone, and write `.plans/{kebab-case-name}-{kebab-case-milestone}.plan.md` |
+| An existing `.md` file directly under `.claude/PRPs/prds/` | PRD artifact mode (back-compat) | Same as above using the legacy `Implementation Phases` table; read without migrating its path |
 | Any other existing file path | Reference mode | Read the file as context and produce an inline plan |
 | Free-form text | Conversational mode | Produce an inline plan |
 | Empty input | Clarification mode | Ask what should be planned |
 
-Treat the input as PRD artifact mode only when the whole argument is a single existing path ending in `.prd.md` (case-sensitive). If a given path does not exist, stop and report it; do not guess or fall back to another mode. Free-form text that merely mentions a `.prd.md` path is conversational mode.
+Classify the argument before entering a mode. Trim surrounding whitespace and strip one pair of matching surrounding quotes if present. Treat the argument as a path argument only when it is a single token with no whitespace and either contains `/` or ends in `.md` (case-sensitive). A path argument that does not exist or cannot be read is a stop-and-report case: do not guess a nearby path and do not fall back to conversational mode. When the path exists, PRD artifact mode applies if it ends in `.prd.md` or is an existing `.md` file directly inside `.claude/PRPs/prds/`; any other existing path is Reference mode. Free-form text that merely mentions a path is conversational mode only when the whole argument is not a path argument.
 
-`{kebab-case-name}` is the PRD file's basename without `.prd.md`, lowercased, with each run of non-alphanumeric characters replaced by a single hyphen.
+`{kebab-case-name}` is the PRD file's basename with a final `.prd.md` or `.md` removed, lowercased, with each run of non-alphanumeric characters replaced by a single hyphen and leading/trailing hyphens trimmed. `{kebab-case-milestone}` applies the same normalization to the selected milestone or phase name from the PRD.
 
-In PRD artifact mode, create `.plans/` if needed and select the first row marked `pending` in the PRD's `Delivery Milestones` table, in table order. Do not edit the PRD yet. If the PRD has no `Delivery Milestones` table and uses the legacy `Implementation Phases` format, select the first uncompleted phase instead.
+In PRD artifact mode, create `.plans/` at the repository root if needed. If the PRD has a `Delivery Milestones` table, select the first row whose status cell is `pending`, in table order. Otherwise, if it has a legacy `Implementation Phases` table, select the first row whose `Status` cell is `pending`, in table order; rows marked `in-progress` or `complete` are skipped. A row is selectable only when its status cell is exactly `pending` after trimming whitespace. Do not edit the PRD yet.
 
 ### Stop and Report
 
 Stop and report the exact problem without editing any files when:
-- the given path does not exist or cannot be read
-- the PRD has no `pending` milestone row (and, in the legacy format, no uncompleted phase)
-- the `Delivery Milestones` table has no `Plan` column
+- the argument is a path argument but the path does not exist or cannot be read
+- the PRD has neither a `Delivery Milestones` table nor a legacy `Implementation Phases` table
+- the PRD has no selectable `pending` row
+- a `Delivery Milestones` table has no `Plan` column
+- a legacy `Implementation Phases` table has no `Status` or `PRP Plan` column
 - `.plans/` cannot be created
-- the target plan file already exists — ask before overwriting it
+- the target plan file already exists — stop and ask before overwriting it; only overwrite after the user says yes
 
 ## Pattern Grounding
 
@@ -74,7 +76,7 @@ If no similar code exists, state that explicitly. Do not invent a pattern.
 
 ## PRD Artifact Output
 
-When called in PRD artifact mode, write the plan to `.plans/{kebab-case-name}.plan.md` using this structure:
+When called in PRD artifact mode, write the plan to `.plans/{kebab-case-name}-{kebab-case-milestone}.plan.md` using this structure. `{Feature Name}` is the selected milestone or phase name in PRD artifact mode, or a short title derived from the request in conversational and reference modes.
 
 ````markdown
 # Plan: {Feature Name}
@@ -119,7 +121,7 @@ When called in PRD artifact mode, write the plan to `.plans/{kebab-case-name}.pl
 - [ ] Patterns mirrored, not reinvented
 ````
 
-After writing the artifact, report its path. Apply the PRD milestone update only after confirmation (see Confirmation Gate).
+After writing the artifact, report its path. Apply the PRD update (milestone or legacy phase) only after confirmation (see Confirmation Gate).
 
 ## Example Usage
 
@@ -180,11 +182,12 @@ npm test
 
 ## Confirmation Gate
 
-**CRITICAL**: This command will **NOT** write any code until the user explicitly confirms the plan with "yes" or "proceed" or another clear affirmative.
+**CRITICAL**: This command will **NOT** write any code and will **NOT** edit the PRD until the user explicitly confirms the plan with "yes" or "proceed" or another clear affirmative.
 
-- **Affirmative** ("yes", "proceed", "go ahead"): begin implementation. In PRD artifact mode, first update the selected `Delivery Milestones` row from `pending` to `in-progress` and set its `Plan` cell to the generated plan path.
-- **Rejection** ("no", "cancel", "stop"): end the command without writing code and without changing the PRD or any other file.
-- **Changes** ("modify: [changes]", "different approach: [alternative]", "skip task 2 and do task 3 first"): revise the plan and WAIT for confirmation again.
+- **Affirmative** ("yes", "proceed", "go ahead"): begin implementation. In PRD artifact mode, first update only the selected row: in a `Delivery Milestones` table change its status from `pending` to `in-progress` and set its `Plan` cell to the generated plan path; in a legacy `Implementation Phases` table change its `Status` cell from `pending` to `in-progress` and set its `PRP Plan` cell to the generated plan path.
+- **Rejection** ("no", "cancel", "stop"): end the command without writing code. Delete the plan artifact this run wrote (if any) and leave the PRD and every other file unchanged, so a rejected plan does not linger or block the next run.
+- **Changes** ("modify: [changes]", "different approach: [alternative]", "skip task 2 and do task 3 first", or a conditional approval like "yes, if ..."): revise the plan (rewrite the artifact in PRD artifact mode) and WAIT for confirmation again. Do not write code or edit the PRD.
+- **Anything else** (a question, partial approval, or an unclear reply): treat it as not confirmed. Answer the question or ask for clarification, write no code, edit no PRD, and WAIT again.
 
 ## Integration with Other Commands
 

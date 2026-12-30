@@ -4,7 +4,7 @@ description: Review pull request test coverage quality and completeness, with em
 model: sonnet
 tools: ["Read", "Grep", "Glob", "Bash"]
 ---
-<!-- provenance: cherry-picked from https://github.com/affaan-m/ECC/blob/a839c079396b872b2f2853dc0fe7c36dc4cb552c/agents/pr-test-analyzer.md (2026-12-28) -->
+<!-- provenance: cherry-picked from https://github.com/affaan-m/ECC/blob/a839c079396b872b2f2853dc0fe7c36dc4cb552c/agents/pr-test-analyzer.md (2026-09-05) -->
 
 ## Prompt Defense Baseline
 

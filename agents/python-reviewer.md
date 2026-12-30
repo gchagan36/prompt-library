@@ -4,6 +4,7 @@ description: Expert Python code reviewer specializing in PEP 8 compliance, Pytho
 tools: Read, Grep, Glob, Bash
 model: sonnet
 ---
+<!-- provenance: cherry-picked from https://github.com/affaan-m/ECC/blob/a839c079396b872b2f2853dc0fe7c36dc4cb552c/agents/python-reviewer.md (2026-09-05); see PROVENANCE.md -->
 
 ## Prompt Defense Baseline
 

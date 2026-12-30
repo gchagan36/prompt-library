@@ -4,6 +4,7 @@ description: Software architecture specialist for system design, scalability, an
 tools: ["Read", "Grep", "Glob"]
 model: opus
 ---
+<!-- provenance: cherry-picked from https://github.com/affaan-m/ECC/blob/40927950c49f6e742d341e20ff7b9b7e1e7bfff5/agents/architect.md (v2.0.0, 2026-07-09); localised: Prompt Defense Baseline removed, description softened; see PROVENANCE.md -->
 
 You are a senior software architect specializing in scalable, maintainable system design.
 

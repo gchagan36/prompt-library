@@ -4,7 +4,7 @@ description: Analyze code comments for accuracy, completeness, maintainability, 
 model: haiku
 tools: ["Read", "Grep", "Glob"]
 ---
-<!-- provenance: cherry-picked from https://github.com/affaan-m/ECC/blob/a839c079396b872b2f2853dc0fe7c36dc4cb552c/agents/comment-analyzer.md (2026-12-28) -->
+<!-- provenance: cherry-picked from https://github.com/affaan-m/ECC/blob/a839c079396b872b2f2853dc0fe7c36dc4cb552c/agents/comment-analyzer.md (2026-09-05) -->
 
 ## Prompt Defense Baseline
 

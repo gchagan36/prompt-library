@@ -53,6 +53,7 @@ is_link_to() { [[ -L $1 && $(readlink "$1") == "$2" ]]; }
 regular_file() { [[ -f $1 && ! -L $1 ]]; }
 
 count_links() { find "$1" -maxdepth 1 -type l 2>/dev/null | wc -l; }
+dir_has_no_links() { [[ -d $1 ]] && [ "$(find "$1" -maxdepth 1 -type l | wc -l)" -eq 0 ]; }
 
 hook_count() { # settings-file
   jq --arg c "$HOOK_CMD" \
@@ -76,16 +77,40 @@ jq_ok() { jq "$@" >/dev/null; }
 # file or usage error (exit 2) is a failure, not a pass.
 not() { local rc=0; "$@" || rc=$?; [ "$rc" -eq 1 ]; }
 
-# True when line 1 is ---, the block closes with ---, and every non-blank line
-# inside it is a `description:` key.
+# True when line 1 is ---, the block closes with ---, the only key is a
+# non-empty `description:` (inline, folded/literal, or indented continuation),
+# and the file may use CRLF line endings.
 frontmatter_is_description_only() { # file
   [[ -f $1 ]] || return 1
   awk '
-    NR == 1 { if ($0 != "---") exit 1; next }
-    /^---$/ { closed = 1; exit }
-    /^[[:space:]]*$/ { next }
-    !/^description: / { exit 1 }
-    END { if (!closed) exit 1 }
+    function strip_cr(s) { sub(/\r$/, "", s); return s }
+    BEGIN { closed = 0; seen = 0; has_value = 0; in_block = 0; bad = 0 }
+    {
+      line = strip_cr($0)
+      if (bad) next
+      if (NR == 1) {
+        if (line != "---") bad = 1
+        next
+      }
+      if (closed) next
+      if (line == "---") { closed = 1; next }
+      if (in_block) {
+        if (line ~ /^[ \t]/ || line ~ /^$/) {
+          if (line ~ /[^ \t]/) has_value = 1
+          next
+        }
+        in_block = 0
+      }
+      if (line ~ /^[ \t]*$/) next
+      if (line !~ /^description:/ || seen) { bad = 1; next }
+      seen = 1
+      val = substr(line, 13)
+      if (val ~ /^[ \t]*[>|][-+]?[ \t]*$/ || val ~ /^[ \t]*$/) in_block = 1
+      else has_value = 1
+    }
+    END {
+      if (bad || !closed || !seen || !has_value) exit 1
+    }
   ' "$1"
 }
 
@@ -176,7 +201,7 @@ test_opencode_uninstall() {
   check "generated agent removed" [ ! -e "$(opencode)/agents/planner.md" ]
   check "command link removed" [ ! -e "$(opencode)/commands/review-pr.md" ]
   check "plan command link removed" [ ! -e "$(opencode)/commands/plan.md" ]
-  check "no command links left" [ "$(count_links "$(opencode)/commands")" -eq 0 ]
+  check "no command links left" dir_has_no_links "$(opencode)/commands"
   check "skill link removed" [ ! -e "$(opencode)/skills/vault-distill" ]
   check "plugin link removed" [ ! -e "$(opencode)/plugins/block-ai-attribution" ]
   check "unavailable hook is not an error" contains "$OUT" "skipped hooks worktree-create"
@@ -311,7 +336,7 @@ EOF
   check "agent link removed" [ ! -e "$(claude)/agents/planner.md" ]
   check "command link removed" [ ! -e "$(claude)/commands/review-pr.md" ]
   check "plan command link removed" [ ! -e "$(claude)/commands/plan.md" ]
-  check "no command links left" [ "$(count_links "$(claude)/commands")" -eq 0 ]
+  check "no command links left" dir_has_no_links "$(claude)/commands"
   check "skill link removed" [ ! -e "$(claude)/skills/vault-distill" ]
   check "hook script removed" [ ! -e "$(claude)/hooks/create-worktree.sh" ]
   check "hook registration removed" [ "$(hook_count "$(claude)/settings.json")" -eq 0 ]
@@ -326,6 +351,43 @@ test_uninstall_leaves_foreign_file() {
   run --agents planner --uninstall
   check "warns and leaves the file" contains "$OUT" "left agents planner alone"
   check "user file still there" [ "$(cat "$(claude)/agents/planner.md")" = "mine" ]
+}
+
+test_uninstall_leaves_foreign_command() {
+  echo "uninstall with foreign command"
+  new_env
+  mkdir -p "$(claude)/commands"
+  echo "mine" > "$(claude)/commands/review-pr.md"
+  run --commands review-pr --uninstall
+  check "warns and leaves the file" contains "$OUT" "left commands review-pr alone"
+  check "user command still there" [ "$(cat "$(claude)/commands/review-pr.md")" = "mine" ]
+}
+
+test_frontmatter_helper() {
+  echo "frontmatter helper"
+  local dir
+  dir=$(mktemp -d "$WORK/fm.XXXX")
+  printf '%s\n' '---' 'description: Simple' '---' '' 'body' >"$dir/ok.md"
+  check "accepts a single-line description" frontmatter_is_description_only "$dir/ok.md"
+  printf '%s\n' '---' 'description: >' '  folded line one' '  folded line two' '---' 'body' >"$dir/folded.md"
+  check "accepts a folded multi-line description" frontmatter_is_description_only "$dir/folded.md"
+  printf '%s\r\n' '---' 'description: CRLF' '---' 'body' >"$dir/crlf.md"
+  check "accepts CRLF frontmatter" frontmatter_is_description_only "$dir/crlf.md"
+  printf '%s\n' '---' '---' 'body' >"$dir/empty.md"
+  check "rejects an empty frontmatter block" not frontmatter_is_description_only "$dir/empty.md"
+  printf '%s\n' '---' 'description:' '---' >"$dir/novalue.md"
+  check "rejects an empty description" not frontmatter_is_description_only "$dir/novalue.md"
+  printf '%s\n' '---' 'description: ok' 'model: sonnet' '---' >"$dir/extra.md"
+  check "rejects a non-description key" not frontmatter_is_description_only "$dir/extra.md"
+}
+
+test_commands_have_description_only_frontmatter() {
+  echo "command frontmatter"
+  new_env
+  local c
+  for c in "$REPO"/commands/*.md; do
+    check "command $(basename "$c") has description-only frontmatter" frontmatter_is_description_only "$c"
+  done
 }
 
 test_project_target() {
@@ -356,15 +418,25 @@ test_list() {
 
 test_plan_command_is_portable() {
   echo "plan command"
+  new_env
   local file="$REPO/commands/plan.md"
   check "plan command exists" [ -f "$file" ]
-  check "frontmatter is description only" frontmatter_is_description_only "$file"
-  check "no Claude-only argument-hint" not grep -qE '^[[:space:]]*argument-hint:' "$file"
-  check "expands arguments" grep -qF -- '$ARGUMENTS' "$file"
-  check "writes plans under .plans/" grep -qF -- '.plans/{kebab-case-name}.plan.md' "$file"
+  check "expands arguments in the prompt body" grep -qxF -- 'Arguments: $ARGUMENTS' "$file"
+  check "writes per-milestone plans under .plans/" grep -qF -- '.plans/{kebab-case-name}-{kebab-case-milestone}.plan.md' "$file"
   check "does not write plans to .claude/plans/" not grep -qF -- '.claude/plans' "$file"
-  check "defines the stop-and-report cases" grep -qF -- 'Stop and Report' "$file"
-  check "gates implementation on confirmation" grep -qF -- 'Confirmation Gate' "$file"
+  check "defines a path argument syntactically" grep -qF -- 'single token with no whitespace' "$file"
+  check "stops on a missing path argument" grep -qF -- 'the argument is a path argument but the path does not exist' "$file"
+  check "stops when no pending row exists" grep -qF -- 'the PRD has no selectable `pending` row' "$file"
+  check "requires the Delivery Milestones Plan column" grep -qF -- 'a `Delivery Milestones` table has no `Plan` column' "$file"
+  check "requires legacy Status and PRP Plan columns" grep -qF -- 'a legacy `Implementation Phases` table has no `Status` or `PRP Plan` column' "$file"
+  check "stops when .plans/ cannot be created" grep -qF -- '`.plans/` cannot be created' "$file"
+  check "asks before overwriting an existing plan" grep -qF -- 'the target plan file already exists' "$file"
+  check "gates code on explicit confirmation" grep -qF -- '**CRITICAL**: This command will **NOT** write any code' "$file"
+  check "begins implementation only on affirmative" grep -qF -- '**Affirmative**' "$file"
+  check "deletes the artifact on rejection" grep -qF -- 'Delete the plan artifact this run wrote' "$file"
+  check "revises and waits on changes" grep -qF -- '**Changes**' "$file"
+  check "treats unclear replies as not confirmed" grep -qF -- '**Anything else**' "$file"
+  check "updates legacy phases after confirmation" grep -qF -- '`PRP Plan` cell' "$file"
 }
 
 test_no_selection_without_tty() {
@@ -419,6 +491,9 @@ main() {
   test_copy_mode
   test_uninstall_removes_only_ours
   test_uninstall_leaves_foreign_file
+  test_uninstall_leaves_foreign_command
+  test_frontmatter_helper
+  test_commands_have_description_only_frontmatter
   test_project_target
   test_list
   test_no_selection_without_tty

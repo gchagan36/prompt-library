@@ -1,7 +1,7 @@
 ---
 description: Comprehensive PR review using specialized agents (code-reviewer, comment-analyzer, pr-test-analyzer, silent-failure-hunter, type-design-analyzer, code-simplifier). Use for a multi-agent PR review pass.
 ---
-<!-- provenance: ported from https://github.com/affaan-m/ECC/blob/a839c079396b872b2f2853dc0fe7c36dc4cb552c/commands/review-pr.md (2026-12-28) -->
+<!-- provenance: ported from https://github.com/affaan-m/ECC/blob/a839c079396b872b2f2853dc0fe7c36dc4cb552c/commands/review-pr.md (2026-09-05) -->
 
 Run a comprehensive multi-perspective review of a pull request.
 
