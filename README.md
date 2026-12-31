@@ -32,6 +32,8 @@ templates/    reusable document skeletons (ADRs, runbooks, PR bodies)
 ./install.sh                                      # interactive menu
 ```
 
+Bundled commands: `plan` (turn requirements or a PRD into an implementation plan, waiting for confirmation before coding) and `review-pr` (multi-agent PR review). Both are plain markdown with `description` frontmatter and work in Claude Code and OpenCode unchanged. OpenCode installs can bind individual commands to a model in `~/.config/opencode/prompt-library.json` without adding a model to this repo.
+
 See [INSTALL.md](INSTALL.md) for every option, project installs, uninstalling, adding a hook, and how agents are translated for OpenCode.
 
 ## Conventions

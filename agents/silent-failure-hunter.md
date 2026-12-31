@@ -4,7 +4,7 @@ description: Review code for silent failures, swallowed errors, bad fallbacks, a
 model: sonnet
 tools: ["Read", "Grep", "Glob", "Bash"]
 ---
-<!-- provenance: cherry-picked from https://github.com/affaan-m/ECC/blob/a839c079396b872b2f2853dc0fe7c36dc4cb552c/agents/silent-failure-hunter.md (2026-12-28) -->
+<!-- provenance: cherry-picked from https://github.com/affaan-m/ECC/blob/a839c079396b872b2f2853dc0fe7c36dc4cb552c/agents/silent-failure-hunter.md (2026-09-05) -->
 
 ## Prompt Defense Baseline
 

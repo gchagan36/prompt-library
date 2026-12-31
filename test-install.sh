@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tests for install.sh. Every case runs against a throwaway HOME and project
-# directory, so the real ~/.claude is never touched.
+# Tests for install.sh, plus static portability checks on bundled commands.
+# Every case runs against a throwaway HOME and project directory, so the real
+# ~/.claude is never touched.
 set -euo pipefail
 
 readonly REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -21,6 +22,7 @@ FAILURES=0
 new_env() {
   FAKE_HOME=$(mktemp -d "$WORK/home.XXXX")
   PROJ=$(mktemp -d "$WORK/proj.XXXX")
+  OUT=""
 }
 
 run() { # install.sh args...
@@ -38,6 +40,9 @@ check() { # description command...
   else
     FAILURES=$((FAILURES + 1))
     echo "  FAIL  $desc"
+    printf '        cmd:'
+    printf ' %q' "$@"
+    echo
     echo "        output: ${OUT:-<none>}"
   fi
 }
@@ -48,6 +53,7 @@ is_link_to() { [[ -L $1 && $(readlink "$1") == "$2" ]]; }
 regular_file() { [[ -f $1 && ! -L $1 ]]; }
 
 count_links() { find "$1" -maxdepth 1 -type l 2>/dev/null | wc -l; }
+dir_has_no_links() { [[ -d $1 ]] && [ "$(find "$1" -maxdepth 1 -type l | wc -l)" -eq 0 ]; }
 
 hook_count() { # settings-file
   jq --arg c "$HOOK_CMD" \
@@ -67,7 +73,46 @@ claude() { echo "$FAKE_HOME/.claude"; }
 opencode() { echo "$FAKE_HOME/.config/opencode"; }
 
 jq_ok() { jq "$@" >/dev/null; }
-not() { ! "$@"; }
+# Passes only when the command exits 1 (e.g. grep found no match), so a missing
+# file or usage error (exit 2) is a failure, not a pass.
+not() { local rc=0; "$@" || rc=$?; [ "$rc" -eq 1 ]; }
+
+# True when line 1 is ---, the block closes with ---, the only key is a
+# non-empty `description:` (inline, folded/literal, or indented continuation),
+# and the file may use CRLF line endings.
+frontmatter_is_description_only() { # file
+  [[ -f $1 ]] || return 1
+  awk '
+    function strip_cr(s) { sub(/\r$/, "", s); return s }
+    BEGIN { closed = 0; seen = 0; has_value = 0; in_block = 0; bad = 0 }
+    {
+      line = strip_cr($0)
+      if (bad) next
+      if (NR == 1) {
+        if (line != "---") bad = 1
+        next
+      }
+      if (closed) next
+      if (line == "---") { closed = 1; next }
+      if (in_block) {
+        if (line ~ /^[ \t]/ || line ~ /^$/) {
+          if (line ~ /[^ \t]/) has_value = 1
+          next
+        }
+        in_block = 0
+      }
+      if (line ~ /^[ \t]*$/) next
+      if (line !~ /^description:/ || seen) { bad = 1; next }
+      seen = 1
+      val = substr(line, 13)
+      if (val ~ /^[ \t]*[>|][-+]?[ \t]*$/ || val ~ /^[ \t]*$/) in_block = 1
+      else has_value = 1
+    }
+    END {
+      if (bad || !closed || !seen || !has_value) exit 1
+    }
+  ' "$1"
+}
 
 # ---- cases -----------------------------------------------------------------
 
@@ -78,7 +123,10 @@ test_full_install() {
   check "exits 0" [ "$RC" -eq 0 ]
   check "every agent is linked" [ "$(count_links "$(claude)/agents")" -eq "$(ls "$REPO"/agents/*.md | wc -l)" ]
   check "planner links into the repo" is_link_to "$(claude)/agents/planner.md" "$REPO/agents/planner.md"
-  check "command links into the repo" is_link_to "$(claude)/commands/review-pr.md" "$REPO/commands/review-pr.md"
+  local c
+  for c in "$REPO"/commands/*.md; do
+    check "command $(basename "$c") links into the repo" is_link_to "$(claude)/commands/$(basename "$c")" "$c"
+  done
   check "skill links into the repo" is_link_to "$(claude)/skills/vault-distill" "$REPO/skills/vault-distill"
   check "hook script links into the repo" is_link_to "$(claude)/hooks/create-worktree.sh" "$REPO/hooks/worktree-create/create-worktree.sh"
   check "hook registered exactly once" [ "$(hook_count "$(claude)/settings.json")" -eq 1 ]
@@ -105,7 +153,10 @@ test_opencode_full_install() {
     effect: allow
   - action: grep'
   check "no tool-less agent in the repo" [ -z "$(grep -L '^tools:' "$REPO"/agents/*.md)" ]
-  check "command links into the repo" is_link_to "$(opencode)/commands/review-pr.md" "$REPO/commands/review-pr.md"
+  local c
+  for c in "$REPO"/commands/*.md; do
+    check "command $(basename "$c") links into the repo" is_link_to "$(opencode)/commands/$(basename "$c")" "$c"
+  done
   check "skill links into the repo" is_link_to "$(opencode)/skills/vault-distill" "$REPO/skills/vault-distill"
   check "hook plugin links into the repo" is_link_to "$(opencode)/plugins/block-ai-attribution" "$REPO/plugins/block-ai-attribution"
   check "hook without a plugin port is skipped" contains "$OUT" "skipped hooks worktree-create"
@@ -139,6 +190,85 @@ test_opencode_project_target() {
   check "skill linked in the project" is_link_to "$PROJ/.opencode/skills/vault-distill" "$REPO/skills/vault-distill"
   check "plugin linked in the project" is_link_to "$PROJ/.opencode/plugins/block-ai-attribution" "$REPO/plugins/block-ai-attribution"
   check "global opencode dir untouched" [ ! -e "$(opencode)" ]
+  mkdir -p "$PROJ/.opencode"
+  printf '%s\n' '{"commandModels":{"plan":"openrouter/z-ai/glm-5.4"}}' >"$PROJ/.opencode/prompt-library.json"
+  run --commands plan --tool opencode --target project --project-dir "$PROJ"
+  check "mapped command is generated in the project" regular_file "$PROJ/.opencode/commands/plan.md"
+  check "project target reads its own model map" contains "$(cat "$PROJ/.opencode/commands/plan.md")" 'model: "openrouter/z-ai/glm-5.4"'
+  check "global opencode still untouched" [ ! -e "$(opencode)/commands/plan.md" ]
+}
+
+test_opencode_command_model_override() {
+  echo "opencode: command model override"
+  new_env
+  mkdir -p "$(opencode)"
+  cat >"$(opencode)/prompt-library.json" <<'JSON'
+{"commandModels":{"plan":"openrouter/z-ai/glm-5.4"}}
+JSON
+  run --commands plan,review-pr --tool opencode
+  check "exits 0" [ "$RC" -eq 0 ]
+  check "mapped command is a generated file" regular_file "$(opencode)/commands/plan.md"
+  check "model is injected into frontmatter" contains "$(cat "$(opencode)/commands/plan.md")" 'model: "openrouter/z-ai/glm-5.4"'
+  check "frontmatter has one model line" [ "$(grep -c '^model:' "$(opencode)/commands/plan.md")" -eq 1 ]
+  check "description is kept" contains "$(cat "$(opencode)/commands/plan.md")" "description: Restate requirements"
+  check "body is kept" contains "$(cat "$(opencode)/commands/plan.md")" "# Plan Command"
+  check "generated copy carries a source marker" contains "$(cat "$(opencode)/commands/plan.md")" "from commands/plan.md. Edit that file, not this one."
+  check "unmapped command stays a symlink" is_link_to "$(opencode)/commands/review-pr.md" "$REPO/commands/review-pr.md"
+  check "repo command stays model-free" not grep -qE '^model:' "$REPO/commands/plan.md"
+  run --commands plan,review-pr --tool opencode
+  check "re-run with same map installs nothing" contains "$OUT" "done: 0 installed"
+  cat >"$(opencode)/prompt-library.json" <<'JSON'
+{"commandModels":{"plan":"openrouter/z-ai/glm-5.3"}}
+JSON
+  run --list --tool opencode
+  check "list reports changed model as out of date" contains "$OUT" "plan                     installed, out of date"
+  run --commands plan --tool opencode
+  check "changed model regenerates without --force" contains "$OUT" "installed commands plan"
+  check "new model is present" contains "$(cat "$(opencode)/commands/plan.md")" 'model: "openrouter/z-ai/glm-5.3"'
+  check "old model is gone" not grep -qF 'glm-5.4' "$(opencode)/commands/plan.md"
+  printf '%s\n' '{"commandModels":{}}' >"$(opencode)/prompt-library.json"
+  run --commands plan --tool opencode
+  check "removing a mapping restores the symlink" is_link_to "$(opencode)/commands/plan.md" "$REPO/commands/plan.md"
+  printf '%s\n' '{"commandModels":{"plan":"openrouter/z-ai/glm-5.4"}}' >"$(opencode)/prompt-library.json"
+  run --commands plan --tool opencode
+  run --commands plan --uninstall --tool opencode
+  check "uninstall removes a generated command" [ ! -e "$(opencode)/commands/plan.md" ]
+}
+
+test_opencode_command_model_upgrades_link() {
+  echo "opencode: command model upgrade"
+  new_env
+  run --commands plan --tool opencode
+  check "starts as a repo symlink" is_link_to "$(opencode)/commands/plan.md" "$REPO/commands/plan.md"
+  mkdir -p "$(opencode)"
+  printf '%s\n' '{"commandModels":{"plan":"openrouter/z-ai/glm-5.4"}}' >"$(opencode)/prompt-library.json"
+  run --list --tool opencode
+  check "list reports the link out of date" contains "$OUT" "plan                     installed, out of date"
+  run --commands plan --tool opencode
+  check "mapped command replaces the symlink without --force" regular_file "$(opencode)/commands/plan.md"
+  check "upgraded file has the model" contains "$(cat "$(opencode)/commands/plan.md")" 'model: "openrouter/z-ai/glm-5.4"'
+}
+
+test_opencode_command_model_validation() {
+  echo "opencode: command model validation"
+  new_env
+  mkdir -p "$(opencode)"
+  echo '{not json' >"$(opencode)/prompt-library.json"
+  run --commands plan --tool opencode
+  check "malformed config is rejected" [ "$RC" -ne 0 ]
+  check "says the config is not valid" contains "$OUT" "is not valid"
+  check "nothing is installed" [ ! -e "$(opencode)/commands/plan.md" ]
+  printf '%s\n' '{"commandModels":{"nope":"openrouter/z-ai/glm-5.4"}}' >"$(opencode)/prompt-library.json"
+  run --commands plan --tool opencode
+  check "unknown command in map is rejected" [ "$RC" -ne 0 ]
+  check "names the bad command" contains "$OUT" "unknown command 'nope'"
+  printf '%s\n' '{"commandModels":{"plan":"no-slash"}}' >"$(opencode)/prompt-library.json"
+  run --commands plan --tool opencode
+  check "invalid model reference is rejected" [ "$RC" -ne 0 ]
+  check "explains the expected model format" contains "$OUT" "provider"
+  printf '%s\n' '{"commandModels":{"plan":"openrouter/z-ai/glm 5.4"}}' >"$(opencode)/prompt-library.json"
+  run --commands plan --tool opencode
+  check "model values cannot contain whitespace" [ "$RC" -ne 0 ]
 }
 
 test_opencode_uninstall() {
@@ -149,6 +279,8 @@ test_opencode_uninstall() {
   check "exits 0" [ "$RC" -eq 0 ]
   check "generated agent removed" [ ! -e "$(opencode)/agents/planner.md" ]
   check "command link removed" [ ! -e "$(opencode)/commands/review-pr.md" ]
+  check "plan command link removed" [ ! -e "$(opencode)/commands/plan.md" ]
+  check "no command links left" dir_has_no_links "$(opencode)/commands"
   check "skill link removed" [ ! -e "$(opencode)/skills/vault-distill" ]
   check "plugin link removed" [ ! -e "$(opencode)/plugins/block-ai-attribution" ]
   check "unavailable hook is not an error" contains "$OUT" "skipped hooks worktree-create"
@@ -282,6 +414,8 @@ EOF
   check "exits 0" [ "$RC" -eq 0 ]
   check "agent link removed" [ ! -e "$(claude)/agents/planner.md" ]
   check "command link removed" [ ! -e "$(claude)/commands/review-pr.md" ]
+  check "plan command link removed" [ ! -e "$(claude)/commands/plan.md" ]
+  check "no command links left" dir_has_no_links "$(claude)/commands"
   check "skill link removed" [ ! -e "$(claude)/skills/vault-distill" ]
   check "hook script removed" [ ! -e "$(claude)/hooks/create-worktree.sh" ]
   check "hook registration removed" [ "$(hook_count "$(claude)/settings.json")" -eq 0 ]
@@ -296,6 +430,43 @@ test_uninstall_leaves_foreign_file() {
   run --agents planner --uninstall
   check "warns and leaves the file" contains "$OUT" "left agents planner alone"
   check "user file still there" [ "$(cat "$(claude)/agents/planner.md")" = "mine" ]
+}
+
+test_uninstall_leaves_foreign_command() {
+  echo "uninstall with foreign command"
+  new_env
+  mkdir -p "$(claude)/commands"
+  echo "mine" > "$(claude)/commands/review-pr.md"
+  run --commands review-pr --uninstall
+  check "warns and leaves the file" contains "$OUT" "left commands review-pr alone"
+  check "user command still there" [ "$(cat "$(claude)/commands/review-pr.md")" = "mine" ]
+}
+
+test_frontmatter_helper() {
+  echo "frontmatter helper"
+  local dir
+  dir=$(mktemp -d "$WORK/fm.XXXX")
+  printf '%s\n' '---' 'description: Simple' '---' '' 'body' >"$dir/ok.md"
+  check "accepts a single-line description" frontmatter_is_description_only "$dir/ok.md"
+  printf '%s\n' '---' 'description: >' '  folded line one' '  folded line two' '---' 'body' >"$dir/folded.md"
+  check "accepts a folded multi-line description" frontmatter_is_description_only "$dir/folded.md"
+  printf '%s\r\n' '---' 'description: CRLF' '---' 'body' >"$dir/crlf.md"
+  check "accepts CRLF frontmatter" frontmatter_is_description_only "$dir/crlf.md"
+  printf '%s\n' '---' '---' 'body' >"$dir/empty.md"
+  check "rejects an empty frontmatter block" not frontmatter_is_description_only "$dir/empty.md"
+  printf '%s\n' '---' 'description:' '---' >"$dir/novalue.md"
+  check "rejects an empty description" not frontmatter_is_description_only "$dir/novalue.md"
+  printf '%s\n' '---' 'description: ok' 'model: sonnet' '---' >"$dir/extra.md"
+  check "rejects a non-description key" not frontmatter_is_description_only "$dir/extra.md"
+}
+
+test_commands_have_description_only_frontmatter() {
+  echo "command frontmatter"
+  new_env
+  local c
+  for c in "$REPO"/commands/*.md; do
+    check "command $(basename "$c") has description-only frontmatter" frontmatter_is_description_only "$c"
+  done
 }
 
 test_project_target() {
@@ -316,10 +487,35 @@ test_list() {
   check "exits 0" [ "$RC" -eq 0 ]
   check "shows not-installed items before install" contains "$OUT" "planner"
   check "lists commands" contains "$OUT" "review-pr"
-  run --agents planner --commands review-pr
+  check "lists plan" grep -qE '^  plan +not installed$' <<<"$OUT"
+  run --agents planner --commands review-pr,plan
   run --list
   check "reports the installed agent" contains "$OUT" "planner                  installed"
   check "reports the installed command" contains "$OUT" "review-pr                installed"
+  check "reports the installed plan" contains "$OUT" "plan                     installed"
+}
+
+test_plan_command_is_portable() {
+  echo "plan command"
+  new_env
+  local file="$REPO/commands/plan.md"
+  check "plan command exists" [ -f "$file" ]
+  check "expands arguments in the prompt body" grep -qxF -- 'Arguments: $ARGUMENTS' "$file"
+  check "writes per-milestone plans under .plans/" grep -qF -- '.plans/{kebab-case-name}-{kebab-case-milestone}.plan.md' "$file"
+  check "does not write plans to .claude/plans/" not grep -qF -- '.claude/plans' "$file"
+  check "defines a path argument syntactically" grep -qF -- 'single token with no whitespace' "$file"
+  check "stops on a missing path argument" grep -qF -- 'the argument is a path argument but the path does not exist' "$file"
+  check "stops when no pending row exists" grep -qF -- 'the PRD has no selectable `pending` row' "$file"
+  check "requires the Delivery Milestones Plan column" grep -qF -- 'a `Delivery Milestones` table has no `Plan` column' "$file"
+  check "requires legacy Status and PRP Plan columns" grep -qF -- 'a legacy `Implementation Phases` table has no `Status` or `PRP Plan` column' "$file"
+  check "stops when .plans/ cannot be created" grep -qF -- '`.plans/` cannot be created' "$file"
+  check "asks before overwriting an existing plan" grep -qF -- 'the target plan file already exists' "$file"
+  check "gates code on explicit confirmation" grep -qF -- '**CRITICAL**: This command will **NOT** write any code' "$file"
+  check "begins implementation only on affirmative" grep -qF -- '**Affirmative**' "$file"
+  check "deletes the artifact on rejection" grep -qF -- 'Delete the plan artifact this run wrote' "$file"
+  check "revises and waits on changes" grep -qF -- '**Changes**' "$file"
+  check "treats unclear replies as not confirmed" grep -qF -- '**Anything else**' "$file"
+  check "updates legacy phases after confirmation" grep -qF -- '`PRP Plan` cell' "$file"
 }
 
 test_no_selection_without_tty() {
@@ -374,6 +570,9 @@ main() {
   test_copy_mode
   test_uninstall_removes_only_ours
   test_uninstall_leaves_foreign_file
+  test_uninstall_leaves_foreign_command
+  test_frontmatter_helper
+  test_commands_have_description_only_frontmatter
   test_project_target
   test_list
   test_no_selection_without_tty
@@ -382,7 +581,11 @@ main() {
   test_opencode_full_install
   test_opencode_stale_generated_file_replaced
   test_opencode_project_target
+  test_opencode_command_model_override
+  test_opencode_command_model_upgrades_link
+  test_opencode_command_model_validation
   test_opencode_uninstall
+  test_plan_command_is_portable
   echo
   echo "$PASSES passed, $FAILURES failed"
   [ "$FAILURES" -eq 0 ]

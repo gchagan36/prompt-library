@@ -30,6 +30,7 @@ UNCHANGED=0
 SKIPPED=0
 REMOVED=0
 declare -A WANT=()  # category -> "all" or comma-separated item names
+declare -A COMMAND_MODELS=()  # OpenCode command name -> model from prompt-library.json
 SRC=""
 DEST=""
 ITEM_COPY=0         # per-item: 1 when the item is copied (or generated), 0 when linked
@@ -193,6 +194,41 @@ target_dir() {
 
 settings_file() { echo "$(target_dir)/settings.json"; }
 
+# Optional per-target OpenCode model map for library commands.
+command_models_file() { echo "$(target_dir)/prompt-library.json"; }
+
+# Reads commandModels from command_models_file into COMMAND_MODELS. No-op for
+# Claude Code or when the file is absent, so commands stay model-agnostic by
+# default.
+load_command_models() {
+  COMMAND_MODELS=()
+  [[ $TOOL == opencode ]] || return 0
+  local file name model available
+  file=$(command_models_file)
+  [[ -f $file ]] || return 0
+  command -v jq >/dev/null || die "jq is required to read $file"
+  if ! jq -e '
+      if type != "object" then false
+      elif has("commandModels") and (.commandModels | type) != "object" then false
+      else
+        [ (.commandModels // {}) | to_entries[]
+          | select((.value | type) != "string"
+              or (.value | test("^[^\\s/]+/[^\\s]+$") | not)) ]
+        | length == 0
+      end
+    ' "$file" >/dev/null 2>&1; then
+    die "$file is not valid: expected {\"commandModels\": {\"<command>\": \"<provider>/<model>\"}}"
+  fi
+  available=$(list_commands)
+  while IFS=$'\t' read -r name model; do
+    [[ -n $name ]] || continue
+    if ! grep -qxF -- "$name" <<<"$available"; then
+      die "$file: commandModels names unknown command '$name'"
+    fi
+    COMMAND_MODELS[$name]=$model
+  done < <(jq -r '(.commandModels // {}) | to_entries[] | "\(.key)\t\(.value)"' "$file")
+}
+
 # The command written into settings.json. The literal $HOME or
 # $CLAUDE_PROJECT_DIR is expanded by the shell when Claude Code runs the hook.
 hook_command() { # script
@@ -224,7 +260,16 @@ item_paths() { # category name
       fi
       [[ $ITEM_GENERATED == 1 ]] && ITEM_COPY=1
       DEST="$t/agents/$2.md" ;;
-    commands) SRC="$REPO_DIR/commands/$2.md"; DEST="$t/commands/$2.md" ;;
+    commands)
+      if [[ $TOOL == opencode && -n ${COMMAND_MODELS[$2]:-} ]]; then
+        ITEM_GENERATED=1
+        ITEM_COPY=1
+        SRC="$RENDER_DIR/commands/$2.md"
+        render_opencode_command "$REPO_DIR/commands/$2.md" "$SRC" "${COMMAND_MODELS[$2]}"
+      else
+        SRC="$REPO_DIR/commands/$2.md"
+      fi
+      DEST="$t/commands/$2.md" ;;
     skills) SRC="$REPO_DIR/skills/$2"; DEST="$t/skills/$2" ;;
     hooks)
       load_hook "$2"
@@ -267,10 +312,15 @@ is_current() { # src dest
 
 exists() { [[ -e $1 || -L $1 ]]; }
 
+# True when $1 is a symlink into this repo (an install the installer owns).
+repo_link() { [[ -L $1 && $(readlink "$1") == "$REPO_DIR"/* ]]; }
+
 item_status() { # src dest
   if is_current "$1" "$2"; then
     echo installed
-  elif [[ $ITEM_GENERATED == 1 ]] && exists "$2" && [[ ! -L $2 ]] && opencode_generated "$2"; then
+  elif [[ $TOOL == opencode ]] && exists "$2" && [[ ! -L $2 ]] && opencode_generated "$2"; then
+    echo "installed, out of date"
+  elif [[ $ITEM_GENERATED == 1 ]] && repo_link "$2"; then
     echo "installed, out of date"
   elif exists "$2"; then
     echo "exists, not from this repo"
@@ -290,10 +340,17 @@ remove_path() { # dest
   if [[ $ITEM_COPY == 1 ]]; then rm -rf "$1"; else rm "$1"; fi
 }
 
-# A file that this installer generated (an OpenCode agent) is replaced without
-# --force when it is out of date; anything else not from this repo needs it.
+# A file that this installer generated (an OpenCode agent or mapped command),
+# or a repo symlink being upgraded to one, is replaced without --force when it
+# is out of date; anything else not from this repo needs --force.
 replaceable() { # dest
-  [[ $ITEM_GENERATED == 1 && ! -L $1 ]] && opencode_generated "$1"
+  if [[ -L $1 ]]; then
+    [[ $ITEM_GENERATED == 1 ]] && repo_link "$1"
+  elif [[ -e $1 ]]; then
+    [[ $TOOL == opencode ]] && opencode_generated "$1"
+  else
+    return 1
+  fi
 }
 
 install_item() { # label src dest
@@ -512,6 +569,7 @@ main() {
   local prompted=0 cat
   parse_args "$@"
   if [[ $ACTION == list ]]; then
+    load_command_models
     list_status
     return 0
   fi
@@ -522,6 +580,7 @@ main() {
   fi
   validate_selection
   check_deps
+  load_command_models
   if [[ ${#WANT[@]} -eq 0 ]]; then die "nothing selected"; fi
   if [[ $DRY_RUN == 1 ]]; then log "dry run: no changes will be made"; fi
   if [[ $prompted == 1 ]]; then confirm; fi

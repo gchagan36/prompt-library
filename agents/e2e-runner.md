@@ -4,6 +4,7 @@ description: End-to-end testing specialist using Vercel Agent Browser (preferred
 tools: ["Read", "Write", "Edit", "Bash", "Grep", "Glob"]
 model: sonnet
 ---
+<!-- provenance: cherry-picked from https://github.com/affaan-m/ECC/blob/40927950c49f6e742d341e20ff7b9b7e1e7bfff5/agents/e2e-runner.md (v2.0.0, 2026-07-09); localised: Prompt Defense Baseline removed, description softened; see PROVENANCE.md -->
 
 # E2E Test Runner
 
