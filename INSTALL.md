@@ -35,11 +35,24 @@ Restart Claude Code or open a new session so it picks up the changes. OpenCode r
 | Kind | Source in this repo | Installed to (global) |
 |---|---|---|
 | Agent | `agents/<name>.md`, translated (see below) | `~/.config/opencode/agents/<name>.md` |
-| Command | `commands/<name>.md` (same format) | `~/.config/opencode/commands/<name>.md` |
+| Command | `commands/<name>.md` (same format, or generated copy with a local model map) | `~/.config/opencode/commands/<name>.md` |
 | Skill | `skills/<name>/` (same `SKILL.md` format) | `~/.config/opencode/skills/<name>/` |
 | Hook | `plugins/<plugin>/` (folder with `index.ts`) | `~/.config/opencode/plugins/<plugin>/`, discovered automatically |
 
 Commands are format-compatible and linked as-is for both tools. `plan` turns requirements or a `.prd.md` file into an implementation plan; in PRD mode it writes plan files to `.plans/` in the project. `review-pr` delegates to the `code-reviewer`, `comment-analyzer`, `pr-test-analyzer`, `silent-failure-hunter`, `type-design-analyzer` and `code-simplifier` agents; install those for the full multi-agent pass (a missing agent's lens is run inline).
+
+**OpenCode command model map (optional).** Commands in this repo stay model-agnostic. To make specific commands always run on a chosen model without switching your session model, create `prompt-library.json` in the OpenCode target directory (`~/.config/opencode/prompt-library.json` for global installs, `<project>/.opencode/prompt-library.json` for project installs):
+
+```json
+{
+  "commandModels": {
+    "plan": "openrouter/z-ai/glm-5.4",
+    "review-pr": "openrouter/z-ai/glm-5.4"
+  }
+}
+```
+
+Model references use OpenCode's `provider/model` form (an optional `#variant` suffix is allowed). For each mapped command, the OpenCode installer writes a generated copy with `model:` in its frontmatter; unmapped commands stay symlinks. Re-run the installer after editing the map or the command source. `/review-pr`'s subagents inherit the command's model because generated OpenCode agents omit `model:`. Config values must be non-empty strings with no whitespace and a `/` separating provider and model; unknown command names stop the install. `jq` is required to read the map.
 
 OpenCode hooks are plugins, not scripts: Claude Code's hook events have no OpenCode equivalent. A hook is portable when its `hook.json` names a plugin with `"opencode-plugin": "<folder under plugins/>"`; the installer links that folder. Hooks without one (`worktree-create`, whose job OpenCode's built-in worktree tool already does) are reported as *not available for OpenCode* and skipped.
 
@@ -50,7 +63,7 @@ OpenCode hooks are plugins, not scripts: Claude Code's hook events have no OpenC
 - `model:` is dropped, so the subagent inherits the session's model.
 - The Markdown body is copied unchanged.
 
-The generated file carries a comment naming its source. Re-running the installer updates it when the source changes (the old copy is kept as `<name>.md.bak.<timestamp>`); a file without that comment is treated as yours and left alone. Edit `agents/<name>.md`, never the generated copy.
+The generated file carries a comment naming its source. Re-running the installer updates it when the source changes (the old copy is kept as `<name>.md.bak.<timestamp>`); a file without that comment is treated as yours and left alone. Mapped OpenCode commands use the same generated-file convention and marker. Edit `agents/<name>.md` or `commands/<name>.md`, never the generated copy.
 
 OpenCode also reads `~/.claude/skills` directly, so a Claude Code skills install is already visible there; `--tool opencode` installs into OpenCode's own directory instead.
 

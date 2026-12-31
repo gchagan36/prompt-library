@@ -190,6 +190,85 @@ test_opencode_project_target() {
   check "skill linked in the project" is_link_to "$PROJ/.opencode/skills/vault-distill" "$REPO/skills/vault-distill"
   check "plugin linked in the project" is_link_to "$PROJ/.opencode/plugins/block-ai-attribution" "$REPO/plugins/block-ai-attribution"
   check "global opencode dir untouched" [ ! -e "$(opencode)" ]
+  mkdir -p "$PROJ/.opencode"
+  printf '%s\n' '{"commandModels":{"plan":"openrouter/z-ai/glm-5.4"}}' >"$PROJ/.opencode/prompt-library.json"
+  run --commands plan --tool opencode --target project --project-dir "$PROJ"
+  check "mapped command is generated in the project" regular_file "$PROJ/.opencode/commands/plan.md"
+  check "project target reads its own model map" contains "$(cat "$PROJ/.opencode/commands/plan.md")" 'model: "openrouter/z-ai/glm-5.4"'
+  check "global opencode still untouched" [ ! -e "$(opencode)/commands/plan.md" ]
+}
+
+test_opencode_command_model_override() {
+  echo "opencode: command model override"
+  new_env
+  mkdir -p "$(opencode)"
+  cat >"$(opencode)/prompt-library.json" <<'JSON'
+{"commandModels":{"plan":"openrouter/z-ai/glm-5.4"}}
+JSON
+  run --commands plan,review-pr --tool opencode
+  check "exits 0" [ "$RC" -eq 0 ]
+  check "mapped command is a generated file" regular_file "$(opencode)/commands/plan.md"
+  check "model is injected into frontmatter" contains "$(cat "$(opencode)/commands/plan.md")" 'model: "openrouter/z-ai/glm-5.4"'
+  check "frontmatter has one model line" [ "$(grep -c '^model:' "$(opencode)/commands/plan.md")" -eq 1 ]
+  check "description is kept" contains "$(cat "$(opencode)/commands/plan.md")" "description: Restate requirements"
+  check "body is kept" contains "$(cat "$(opencode)/commands/plan.md")" "# Plan Command"
+  check "generated copy carries a source marker" contains "$(cat "$(opencode)/commands/plan.md")" "from commands/plan.md. Edit that file, not this one."
+  check "unmapped command stays a symlink" is_link_to "$(opencode)/commands/review-pr.md" "$REPO/commands/review-pr.md"
+  check "repo command stays model-free" not grep -qE '^model:' "$REPO/commands/plan.md"
+  run --commands plan,review-pr --tool opencode
+  check "re-run with same map installs nothing" contains "$OUT" "done: 0 installed"
+  cat >"$(opencode)/prompt-library.json" <<'JSON'
+{"commandModels":{"plan":"openrouter/z-ai/glm-5.3"}}
+JSON
+  run --list --tool opencode
+  check "list reports changed model as out of date" contains "$OUT" "plan                     installed, out of date"
+  run --commands plan --tool opencode
+  check "changed model regenerates without --force" contains "$OUT" "installed commands plan"
+  check "new model is present" contains "$(cat "$(opencode)/commands/plan.md")" 'model: "openrouter/z-ai/glm-5.3"'
+  check "old model is gone" not grep -qF 'glm-5.4' "$(opencode)/commands/plan.md"
+  printf '%s\n' '{"commandModels":{}}' >"$(opencode)/prompt-library.json"
+  run --commands plan --tool opencode
+  check "removing a mapping restores the symlink" is_link_to "$(opencode)/commands/plan.md" "$REPO/commands/plan.md"
+  printf '%s\n' '{"commandModels":{"plan":"openrouter/z-ai/glm-5.4"}}' >"$(opencode)/prompt-library.json"
+  run --commands plan --tool opencode
+  run --commands plan --uninstall --tool opencode
+  check "uninstall removes a generated command" [ ! -e "$(opencode)/commands/plan.md" ]
+}
+
+test_opencode_command_model_upgrades_link() {
+  echo "opencode: command model upgrade"
+  new_env
+  run --commands plan --tool opencode
+  check "starts as a repo symlink" is_link_to "$(opencode)/commands/plan.md" "$REPO/commands/plan.md"
+  mkdir -p "$(opencode)"
+  printf '%s\n' '{"commandModels":{"plan":"openrouter/z-ai/glm-5.4"}}' >"$(opencode)/prompt-library.json"
+  run --list --tool opencode
+  check "list reports the link out of date" contains "$OUT" "plan                     installed, out of date"
+  run --commands plan --tool opencode
+  check "mapped command replaces the symlink without --force" regular_file "$(opencode)/commands/plan.md"
+  check "upgraded file has the model" contains "$(cat "$(opencode)/commands/plan.md")" 'model: "openrouter/z-ai/glm-5.4"'
+}
+
+test_opencode_command_model_validation() {
+  echo "opencode: command model validation"
+  new_env
+  mkdir -p "$(opencode)"
+  echo '{not json' >"$(opencode)/prompt-library.json"
+  run --commands plan --tool opencode
+  check "malformed config is rejected" [ "$RC" -ne 0 ]
+  check "says the config is not valid" contains "$OUT" "is not valid"
+  check "nothing is installed" [ ! -e "$(opencode)/commands/plan.md" ]
+  printf '%s\n' '{"commandModels":{"nope":"openrouter/z-ai/glm-5.4"}}' >"$(opencode)/prompt-library.json"
+  run --commands plan --tool opencode
+  check "unknown command in map is rejected" [ "$RC" -ne 0 ]
+  check "names the bad command" contains "$OUT" "unknown command 'nope'"
+  printf '%s\n' '{"commandModels":{"plan":"no-slash"}}' >"$(opencode)/prompt-library.json"
+  run --commands plan --tool opencode
+  check "invalid model reference is rejected" [ "$RC" -ne 0 ]
+  check "explains the expected model format" contains "$OUT" "provider"
+  printf '%s\n' '{"commandModels":{"plan":"openrouter/z-ai/glm 5.4"}}' >"$(opencode)/prompt-library.json"
+  run --commands plan --tool opencode
+  check "model values cannot contain whitespace" [ "$RC" -ne 0 ]
 }
 
 test_opencode_uninstall() {
@@ -502,6 +581,9 @@ main() {
   test_opencode_full_install
   test_opencode_stale_generated_file_replaced
   test_opencode_project_target
+  test_opencode_command_model_override
+  test_opencode_command_model_upgrades_link
+  test_opencode_command_model_validation
   test_opencode_uninstall
   test_plan_command_is_portable
   echo
